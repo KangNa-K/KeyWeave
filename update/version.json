@@ -1,0 +1,8 @@
+{
+  "versionCode": 20,
+  "versionName": "1.0.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/869449916",
+  "sha256": "399242d1e4be68cb0907837aedf75f831a245470396a30afe667eeb67552b6c0",
+  "size": 1677870,
+  "notes": "新增应用内检查更新、下载进度与安装入口；支持启动后定期检查和稍后提醒。保留安装包体积优化。"
+}
