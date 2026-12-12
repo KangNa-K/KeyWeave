@@ -1,8 +1,8 @@
 {
-  "versionCode": 24,
-  "versionName": "1.0.1",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/870311108",
-  "sha256": "78cf9ebd9c5d4f7d1d0309168449ba77c1db96e56b2df780e0753faff5a4f43b",
-  "size": 1690894,
-  "notes": "修复 TourBox 旋钮、转盘和滚轮的方向高亮。双向绑定摘要标明每个快捷键对应的方向。"
+  "versionCode": 25,
+  "versionName": "1.1.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/871587173",
+  "sha256": "674d5897923837b602350bf7652f14388ef8ced568909e6266694ceafc4e2fab",
+  "size": 1808934,
+  "notes": "新增环形工具轮和自定义列表菜单，可绑定实体按键，并支持三个工具分组、快捷键、键盘宏、系统动作及触屏录制。\n支持优先在笔尖位置弹出菜单，落笔时等待抬笔后显示，并记忆菜单位置。\n支持导入 CSPDeck 30–51 版配置中的菜单及长按设置，兼容读取 KeyWeave v1 备份。\n调整设置与更新入口，改进 TourBox USB 连接与错误提示。\n修复停用菜单影响同键其他手势、工具轮首次拖动跳位及恢复备份后残留编辑草稿的问题。"
 }
