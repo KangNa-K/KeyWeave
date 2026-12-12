@@ -1,8 +1,8 @@
 {
-  "versionCode": 21,
+  "versionCode": 22,
   "versionName": "1.0.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/869875570",
-  "sha256": "f9847f79f639cdd9380452e4df473c985b9f7b7a3cf3f59d3c10121ffca7cb2c",
-  "size": 1691206,
-  "notes": "新增普通外设和「所有设备」的映射总览。可搜索设备、触发键和动作，点按键位即可查看和编辑绑定。"
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/869951074",
+  "sha256": "ab31f537cb121f3566a69b2648468f8b56fbcc958d7defcd8cc63f7aac04a2f5",
+  "size": 1691034,
+  "notes": "KeyWeave 1.0.0 正式版发布。顶栏的范围选择器直接显示「全局」或所选应用。"
 }
