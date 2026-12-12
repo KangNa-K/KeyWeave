@@ -1,8 +1,8 @@
 {
-  "versionCode": 22,
-  "versionName": "1.0.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/869951074",
-  "sha256": "ab31f537cb121f3566a69b2648468f8b56fbcc958d7defcd8cc63f7aac04a2f5",
-  "size": 1691034,
-  "notes": "KeyWeave 1.0.0 正式版发布。顶栏的范围选择器直接显示「全局」或所选应用。"
+  "versionCode": 24,
+  "versionName": "1.0.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/870311108",
+  "sha256": "78cf9ebd9c5d4f7d1d0309168449ba77c1db96e56b2df780e0753faff5a4f43b",
+  "size": 1690894,
+  "notes": "修复 TourBox 旋钮、转盘和滚轮的方向高亮。双向绑定摘要标明每个快捷键对应的方向。"
 }
