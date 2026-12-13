@@ -1,8 +1,8 @@
 {
-  "versionCode": 37,
-  "versionName": "1.5.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/875269193",
-  "sha256": "d587cb1358209760b8d18a54662c6b14ea4392f4435eba9f05e58f8a7239fd19",
-  "size": 1955263,
-  "notes": "- 新增 PockRef「图板浏览与整理」预设，收录 40 个快捷键动作，配有 24 项工具轮。请在 PockRef 主窗口使用。\n- TourBox 可直接切图和缩放，按住 Side 侧键后，用方向键对齐图片、C1/C2 编组或解散组、顶键一键排版。\n- 普通 HID 键盘可用 8 个实体键配置 14 个动作。录入独立的组合前缀键后，按住它即可使用第二组操作。"
+  "versionCode": 38,
+  "versionName": "1.5.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/875676013",
+  "sha256": "129966bc3f92b6875f4707e73ae4a9db1e5f2d0077239505f7cc9f3efb0706f2",
+  "size": 1968323,
+  "notes": "新增与 PockRef 2.6.1 的悬浮窗联动，支持 S Pen 或鼠标悬停、最近操作和按住指定键临时接管。\n\n接管时显示蓝色边框，组合键和连续旋转期间保持操作目标。修复重连、关窗切换和手动接管键校验，悬浮窗工具轮禁用仅主窗口支持的操作。\n\n请同时更新 PockRef，在软件预设 → PockRef → 悬浮窗联动中开启。首次默认关闭。"
 }
