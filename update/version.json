@@ -1,8 +1,8 @@
 {
-  "versionCode": 36,
-  "versionName": "1.4.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/874820794",
-  "sha256": "18737b50ddc063bdf7679b11c4df6469f98acb1c4463533142e6ca77b0f72318",
-  "size": 1950484,
-  "notes": "- 新增标准、抬起发送、AB 和轮换四种触发方式。AB 模式可为按下和松开设置不同动作，轮换模式可按顺序循环执行多个动作。\n- 支持从 CSPDeck 导入兼容的触发方式，并在 KeyWeave 的方案导出和分享中保留配置。\n- 精简 TourBox 绑定编辑器，将手势、触发方式和输出方式集中到顶部设置入口，启用开关移至右上角。\n- 软件动作和键盘录入移至按键搜索旁，仅在需要时显示清除按钮和授权入口。"
+  "versionCode": 37,
+  "versionName": "1.5.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/875269193",
+  "sha256": "d587cb1358209760b8d18a54662c6b14ea4392f4435eba9f05e58f8a7239fd19",
+  "size": 1955263,
+  "notes": "- 新增 PockRef「图板浏览与整理」预设，收录 40 个快捷键动作，配有 24 项工具轮。请在 PockRef 主窗口使用。\n- TourBox 可直接切图和缩放，按住 Side 侧键后，用方向键对齐图片、C1/C2 编组或解散组、顶键一键排版。\n- 普通 HID 键盘可用 8 个实体键配置 14 个动作。录入独立的组合前缀键后，按住它即可使用第二组操作。"
 }
