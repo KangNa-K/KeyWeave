@@ -1,8 +1,8 @@
 {
-  "versionCode": 25,
-  "versionName": "1.1.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/871587173",
-  "sha256": "674d5897923837b602350bf7652f14388ef8ced568909e6266694ceafc4e2fab",
-  "size": 1808934,
-  "notes": "新增环形工具轮和自定义列表菜单，可绑定实体按键，并支持三个工具分组、快捷键、键盘宏、系统动作及触屏录制。\n支持优先在笔尖位置弹出菜单，落笔时等待抬笔后显示，并记忆菜单位置。\n支持导入 CSPDeck 30–51 版配置中的菜单及长按设置，兼容读取 KeyWeave v1 备份。\n调整设置与更新入口，改进 TourBox USB 连接与错误提示。\n修复停用菜单影响同键其他手势、工具轮首次拖动跳位及恢复备份后残留编辑草稿的问题。"
+  "versionCode": 27,
+  "versionName": "1.2.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/873904951",
+  "sha256": "6341f9a5a49ab76cc28c465cc47878998e678fc6f392c83caa53b8a90f8ed6f8",
+  "size": 1906336,
+  "notes": "新增软件预设库，提供 CLIP STUDIO PAINT、Krita 等软件的快捷键与工作流布局，支持搜索、预览和应用。\n支持按设备及应用管理多套映射方案，并可保存、导入、导出和分享自定义预设。\n新增快速上手与按键试按，支持从软件动作库配置快捷键、键盘宏和旋钮双向动作。\n优化 TourBox 工作台、设备选择和映射总览，改进窄屏操作与输入诊断。\n改进 TourBox USB、蓝牙旋钮输入处理，减少过期输入积压，并修复遮挡窗口下的菜单定位。"
 }
