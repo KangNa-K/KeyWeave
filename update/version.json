@@ -1,8 +1,8 @@
 {
-  "versionCode": 29,
-  "versionName": "1.3.0",
-  "sha256": "c7b651831ad1fd513520ce6f314688196eecb62ba9d6099b95f4173b6a492a0b",
-  "size": 1935116,
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/874541813",
-  "notes": "请下载 KeyWeave-1.3.0-29.apk，内部版本号已提高至 29，可从内部版本号为 28 的测试版及正式版升级。\n\n新增方案管理与分享，可分别导出、导入和分享单个方案或整个配置组。\n导入时支持预览内容、重新绑定本机设备，并将方案保存到当前配置组或创建新配置组。\n支持管理同一设备、同一应用的多套备用方案，便于切换不同工作流。\nTourBox USB 与蓝牙通用方案可直接导入，无需同时连接两类设备。\n导入的软件动作会采用本机个人快捷键设置，菜单、工具轮与宏中的动作同步适配。\n分享的触屏动作保留原有键位并提示重新录制，待处理提醒随重新配置或删除自动更新。\n兼容既有预设文件与配置备份。"
+  "versionCode": 36,
+  "versionName": "1.4.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/874820794",
+  "sha256": "18737b50ddc063bdf7679b11c4df6469f98acb1c4463533142e6ca77b0f72318",
+  "size": 1950484,
+  "notes": "- 新增标准、抬起发送、AB 和轮换四种触发方式。AB 模式可为按下和松开设置不同动作，轮换模式可按顺序循环执行多个动作。\n- 支持从 CSPDeck 导入兼容的触发方式，并在 KeyWeave 的方案导出和分享中保留配置。\n- 精简 TourBox 绑定编辑器，将手势、触发方式和输出方式集中到顶部设置入口，启用开关移至右上角。\n- 软件动作和键盘录入移至按键搜索旁，仅在需要时显示清除按钮和授权入口。"
 }
