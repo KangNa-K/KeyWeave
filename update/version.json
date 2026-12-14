@@ -1,8 +1,8 @@
 {
-  "versionCode": 42,
-  "versionName": "1.6.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/882187820",
-  "sha256": "3a607a356c64f21ac7f62681fe297ae87d7879221d67d453aac7deb9b8b57c1c",
-  "size": 2050211,
-  "notes": "# KeyWeave 1.6.0\n\n- 新增悬浮方案栏。在目标应用里点按当前方案即可展开，再点另一套方案即可切换。\n- 支持调整方案顺序、显隐、排列方向、大小和透明度，横竖屏可分别设置位置。\n- 新增 HID 外设校准、USB 按钮直读和滚轮方向映射，支持迁移已保存的映射。\n- 修复删除方案时配置保存失败、多个外设同时连接时方案栏无法显示的问题。当前方案被隐藏时，长按可见方案即可收起。\n"
+  "versionCode": 43,
+  "versionName": "1.6.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/882236429",
+  "sha256": "1857b988b0ca68d934cb0961c9f0d37ec7f039d6ee2c6042f37f4522d7d04852",
+  "size": 2049895,
+  "notes": "# KeyWeave 1.6.1\n\n- 移除顶部重复的「方案栏设置」按钮，方案栏仍可在「设置与更新」中配置。\n- 修复下载进度条过短的问题，进度条会随更新面板和弹窗的可用宽度调整。\n"
 }
