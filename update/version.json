@@ -1,8 +1,8 @@
 {
-  "versionCode": 39,
-  "versionName": "1.5.2",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/875987418",
-  "sha256": "41722e8c3bde063a4e8682b195265202c5fad2dde33be4213b1c134dc313f7d4",
-  "size": 1969403,
-  "notes": "# KeyWeave 1.5.2\n\n- PockRef 软件预设新增「悬浮窗专用 → 切换极简模式」，推荐绑定 Tab。\n- 开启悬浮窗联动后，可通过键盘、TourBox 等外设显示或隐藏 PockRef 工具栏。\n- 需要同时更新 PockRef 至 2.6.2。\n"
+  "versionCode": 41,
+  "versionName": "1.5.4",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/882168174",
+  "sha256": "a635127d7114593bcf32533fd2173462647df92f4b38d28d0ea8dae2b0edcbf9",
+  "size": 2050211,
+  "notes": "# KeyWeave 1.5.4\n\n- 新增悬浮方案栏。在目标应用里点按当前方案即可展开，再点另一套方案即可切换。\n- 支持调整方案顺序、显隐、排列方向、大小和透明度，横竖屏可分别设置位置。\n- 新增 HID 外设校准、USB 按钮直读和滚轮方向映射，支持迁移已保存的映射。\n- 修复删除方案时配置保存失败、多个外设同时连接时方案栏无法显示的问题。当前方案被隐藏时，长按可见方案即可收起。\n"
 }
