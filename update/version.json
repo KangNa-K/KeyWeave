@@ -1,8 +1,8 @@
 {
-  "versionCode": 44,
-  "versionName": "1.7.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/898779571",
-  "sha256": "e5ba09a40bcfe21b8a461536bd5252870e3c4d8dbfe7d17e751d35964e7b95c4",
-  "size": 2164423,
-  "notes": "# KeyWeave 1.7.0\n\n- 新增 8BitDo Micro 设备支持，完善按键映射与设备状态显示。\n- 新增手柄陀螺仪输入，可用于映射方向和动作。\n- 新增自定义设备创建、照片布局、设备备份与恢复能力。\n- 优化自定义设备图显示，使设备图尺寸和位置与 TourBox 等设备保持一致。\n- 自定义设备图两侧显示已绑定和未绑定的快捷键入口，支持直接进入绑定流程。\n- 完善映射兼容、配置迁移和备份恢复处理。"
+  "versionCode": 45,
+  "versionName": "1.7.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/900275864",
+  "sha256": "1eaa20bfde177a290fb268d9c88de18d10e5ae4a4c76604b619e8ef6b7ae77f2",
+  "size": 2170967,
+  "notes": "# KeyWeave 1.7.1\n\n- 新增 Q36 Pro 设备图并统一设备图展示样式。\n- 优化自定义设备布局编辑、设备图交互和快捷键绑定入口。\n- 改进 Micro 设备支持、手柄输入探测与陀螺仪映射处理。\n- 优化映射界面及输入兼容性。\n"
 }
