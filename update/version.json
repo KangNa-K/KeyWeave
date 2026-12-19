@@ -1,8 +1,8 @@
 {
-  "versionCode": 45,
-  "versionName": "1.7.1",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/900275864",
-  "sha256": "1eaa20bfde177a290fb268d9c88de18d10e5ae4a4c76604b619e8ef6b7ae77f2",
-  "size": 2170967,
-  "notes": "# KeyWeave 1.7.1\n\n- 新增 Q36 Pro 设备图并统一设备图展示样式。\n- 优化自定义设备布局编辑、设备图交互和快捷键绑定入口。\n- 改进 Micro 设备支持、手柄输入探测与陀螺仪映射处理。\n- 优化映射界面及输入兼容性。\n"
+  "versionCode": 57,
+  "versionName": "1.8.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/905673028",
+  "sha256": "a7352868ebd7b628861315bded922a142a0cdc2e6dda762e8b60e99faed0b85a",
+  "size": 2283227,
+  "notes": "# KeyWeave 1.8.0\n\n- 新增使用热力图，按设备、应用和方案查看按键使用次数与明细，支持导出 JSON 统计。\n- 统一热力图和设备图布局，完善 TourBox 滚轮、旋钮、转盘的热力着色与方向标注。\n- 完善 Q36 Pro 设备图、旋转展示、摇杆工具轮与体感配置读写，修复方向比例和连接清理问题。\n- 新增自定义设备模板，优化设备图标签布局及大字体、窄屏适配。\n- 快速标定保留当前输入模式，完善 Micro 与其他 HID 设备的映射兼容。\n- 优化统计后台写入、失败恢复与历史方案编辑入口，提升输入和界面稳定性。\n"
 }
