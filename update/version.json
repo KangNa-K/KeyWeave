@@ -1,8 +1,8 @@
 {
-  "versionCode": 57,
-  "versionName": "1.8.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/905673028",
-  "sha256": "a7352868ebd7b628861315bded922a142a0cdc2e6dda762e8b60e99faed0b85a",
-  "size": 2283227,
-  "notes": "# KeyWeave 1.8.0\n\n- 新增使用热力图，按设备、应用和方案查看按键使用次数与明细，支持导出 JSON 统计。\n- 统一热力图和设备图布局，完善 TourBox 滚轮、旋钮、转盘的热力着色与方向标注。\n- 完善 Q36 Pro 设备图、旋转展示、摇杆工具轮与体感配置读写，修复方向比例和连接清理问题。\n- 新增自定义设备模板，优化设备图标签布局及大字体、窄屏适配。\n- 快速标定保留当前输入模式，完善 Micro 与其他 HID 设备的映射兼容。\n- 优化统计后台写入、失败恢复与历史方案编辑入口，提升输入和界面稳定性。\n"
+  "versionCode": 59,
+  "versionName": "1.8.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/905948951",
+  "sha256": "8eecf3c58a0726a7f8976c6f458e3a8139b7088e32b64bb474dddca282251d3e",
+  "size": 2281347,
+  "notes": "# KeyWeave 1.8.1\n\n- 热力图增加时间筛选，支持今天、近 7 天、近 30 天和全部时间。\n- 切换时间后同步更新设备热力图、按键使用次数和空数据提示。\n- 调整热力统计列表布局，改善筛选栏与列表的空间分配。\n- 修复 Q36 Pro X 模式下体感工具轮的启用判断。\n"
 }
