@@ -1,8 +1,8 @@
 {
-  "versionCode": 59,
-  "versionName": "1.8.1",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/905948951",
-  "sha256": "8eecf3c58a0726a7f8976c6f458e3a8139b7088e32b64bb474dddca282251d3e",
-  "size": 2281347,
-  "notes": "# KeyWeave 1.8.1\n\n- 热力图增加时间筛选，支持今天、近 7 天、近 30 天和全部时间。\n- 切换时间后同步更新设备热力图、按键使用次数和空数据提示。\n- 调整热力统计列表布局，改善筛选栏与列表的空间分配。\n- 修复 Q36 Pro X 模式下体感工具轮的启用判断。\n"
+  "versionCode": 63,
+  "versionName": "1.9.0",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/910550741",
+  "sha256": "f31246aae091e87bfc96491572f9d3a477e22e967cf9b56e66c9bf70485301d8",
+  "size": 2337979,
+  "notes": "# KeyWeave 1.9.0\n\n- 修复 Q36 输入与设备映射交互。\n- 优化设备图高亮与悬浮图状态。\n- 完善体感工具轮选择与握持校准。\n- 优化操作提示浮窗定位及设备图标记。\n"
 }
