@@ -1,8 +1,8 @@
 {
-  "versionCode": 63,
-  "versionName": "1.9.0",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/910550741",
-  "sha256": "f31246aae091e87bfc96491572f9d3a477e22e967cf9b56e66c9bf70485301d8",
-  "size": 2337979,
-  "notes": "# KeyWeave 1.9.0\n\n- 修复 Q36 输入与设备映射交互。\n- 优化设备图高亮与悬浮图状态。\n- 完善体感工具轮选择与握持校准。\n- 优化操作提示浮窗定位及设备图标记。\n"
+  "versionCode": 64,
+  "versionName": "1.9.1",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/910620229",
+  "sha256": "6125a74162328fda178c9fbef9282c65ece484f89f5a0c62c7a6c02b10f42597",
+  "size": 2338151,
+  "notes": "# KeyWeave 1.9.1\n\n- 修复发布新版本后，应用内检查更新仍可能读取旧清单的问题。\n- 更新检查改用 GitHub Contents API，保留安装包大小、SHA-256、包名、版本和签名校验。\n\n旧版本如果暂时检查不到更新，可从本页下载 APK 覆盖安装，保留现有配置。\n"
 }
