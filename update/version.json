@@ -1,8 +1,8 @@
 {
-  "versionCode": 64,
-  "versionName": "1.9.1",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/910620229",
-  "sha256": "6125a74162328fda178c9fbef9282c65ece484f89f5a0c62c7a6c02b10f42597",
-  "size": 2338151,
-  "notes": "# KeyWeave 1.9.1\n\n- 修复发布新版本后，应用内检查更新仍可能读取旧清单的问题。\n- 更新检查改用 GitHub Contents API，保留安装包大小、SHA-256、包名、版本和签名校验。\n\n旧版本如果暂时检查不到更新，可从本页下载 APK 覆盖安装，保留现有配置。\n"
+  "versionCode": 65,
+  "versionName": "1.9.2",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/RA_kwDOWQh5e842TgX1",
+  "sha256": "dcb21e4532cd9a649576ab2891a85400f40bbba5784d63cb21796f1429a575b8",
+  "size": 2338195,
+  "notes": "# KeyWeave 1.9.2\n\n- 修复 TourBox Elite Plus 蓝牙搜索不到设备的问题。\n- 支持通过 TourBox FFF0 服务识别设备，即使系统尚未缓存设备名。\n- 修复 TourBox Elite Plus USB 连接不被发现的问题，补充官方 USB 标识并保留旧版兼容标识。\n\n本版本适用于 Android 设备，升级会保留现有配置。\n"
 }
