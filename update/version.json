@@ -1,8 +1,8 @@
 {
-  "versionCode": 65,
-  "versionName": "1.9.2",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/911082997",
-  "sha256": "dcb21e4532cd9a649576ab2891a85400f40bbba5784d63cb21796f1429a575b8",
-  "size": 2338195,
-  "notes": "# KeyWeave 1.9.2\n\n- 修复 TourBox Elite Plus 蓝牙搜索不到设备的问题。\n- 支持通过 TourBox FFF0 服务识别设备，即使系统尚未缓存设备名。\n- 修复 TourBox Elite Plus USB 连接不被发现的问题，补充官方 USB 标识并保留旧版兼容标识。\n\n本版本适用于 Android 设备，升级会保留现有配置。\n"
+  "versionCode": 66,
+  "versionName": "1.9.3",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/916819570",
+  "sha256": "94000ae28c6dfd8e48c0fca103692d8a91859aefd36b7e1254cd096fbf366b35",
+  "size": 2352547,
+  "notes": "# KeyWeave 1.9.3\n\n- 新建普通按键映射采用键盘行为，支持点击、持续按住、自动重复和松开。纯修饰键会保持到松手。\n- 简化映射编辑和总览。特殊输出、双击、长按和触发方式收进高级设置。\n- 工作台方案菜单新增批量转换，可预览并选择要转换的旧映射。\n- 新增 ShanWan Q37 Pro 设备图与键位校准，更新 Micro 和 Q36 Pro 设备图。\n\n已有映射保留原有输出方式。若更新后键盘输出服务未就绪，可在应用内重新连接 Shizuku。\n"
 }
