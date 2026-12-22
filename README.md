@@ -57,7 +57,7 @@ TourBox 工作台默认展示键位总览。键帽显示快捷键，「＋」表
 
 KeyWeave 主程序按 GNU GPL v3 或更新版本许可，完整条款见仓库根目录的 [LICENSE](LICENSE)。代码中另有按其原许可证提供的第三方组件，详见 [第三方许可](app/src/main/assets/third-party/README.txt) 及相邻许可文件。
 
-v1.9.5 源码快照对应 versionCode 68 的签名 APK。以后各版本也会在相应 GitHub Release 中关联完整源码快照，再发布沿用原签名的 APK。
+[`source-v1.9.5` 完整源码快照](https://github.com/KangNa-K/KeyWeave-updates/tree/source-v1.9.5) 对应 versionCode 68 的签名 APK。以后各版本也会在相应 GitHub Release 中关联完整源码快照，再发布沿用原签名的 APK。
 
 欢迎通过 GitHub Issues 报告问题或提交改进。
 
