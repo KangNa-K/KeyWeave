@@ -40,14 +40,15 @@ internal fun Profile.visiblePlanBarFor(
 }
 
 fun Profile.normalizedPlanBar(packageName: String, deviceId: String): PlanBarSettings {
-    val existing = planBarFor(deviceId, packageName)
-    val group = plansFor(deviceId, packageName)
-    val ids = group.plans.map { it.id }
-    val order = (existing?.order.orEmpty() + ids).distinct().filter { it in ids }
-    return (existing ?: PlanBarSettings(packageName, deviceId)).copy(
-        deviceId = deviceId,
-        order = order,
-        hidden = existing?.hidden.orEmpty().filter { it in ids }.toSet(),
+    val bar = planBarFor(deviceId, packageName) ?: PlanBarSettings(packageName, deviceId)
+    return bar.withPlanIds(plansFor(deviceId, packageName).plans.map { it.id })
+}
+
+internal fun PlanBarSettings.withPlanIds(ids: List<String>): PlanBarSettings {
+    val available = ids.toSet()
+    return copy(
+        order = (order + ids).distinct().filter { it in available },
+        hidden = hidden.intersect(available),
     )
 }
 

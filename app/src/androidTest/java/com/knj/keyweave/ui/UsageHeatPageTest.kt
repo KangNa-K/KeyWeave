@@ -1,11 +1,16 @@
 package com.knj.keyweave.ui
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.assertCountEquals
@@ -43,6 +48,89 @@ class UsageHeatPageTest {
     @Test
     fun inactivePlanStatisticsKeepTheirDetailsWithoutOfferingAnUnavailableEditor() =
         checkUsagePage("绘画快捷键盘", inactive = true)
+
+    @Test
+    fun planFilterSeparatesDefaultIdsAndRestoresSelectionAfterEditing() = checkScopedStatistics(false)
+
+    @Test
+    fun shortcutOpensCurrentAppAndDeviceWithTheSameDetailsAndEditor() = checkScopedStatistics(true)
+
+    private fun checkScopedStatistics(shortcut: Boolean) {
+        val device = DeviceIdentity("micro", "8BitDo Micro", Transport.HID)
+        val controls = device.padControls(HidSettings())
+        val keyA = controls.getValue(5)
+        val keyB = controls.getValue(6)
+        val rule = MappingRule(
+            id = "paint-brush",
+            deviceId = device.id,
+            trigger = Trigger(keyA),
+            packageName = "com.paint",
+            action = OutputAction.KeyStroke(listOf(29)),
+        )
+        val profile = Profile(
+            "default", "个人", devices = listOf(device), rules = listOf(rule),
+            scopedPlans = listOf(
+                ScopedPlans(device.id, null, plans = listOf(MappingPlan("default", "通用方案"))),
+                ScopedPlans(device.id, rule.packageName, plans = listOf(MappingPlan("default", "绘画方案"))),
+            ),
+        )
+        val state = UiState(config = MappingConfig(profiles = listOf(profile)), devices = listOf(UiDevice(device)))
+        val host = CalibrationHost(device)
+        host.state.value = state
+        val paint = UsageAggregate(
+            day = java.time.LocalDate.now().toString(),
+            deviceId = device.id, deviceName = device.name,
+            controlId = usageControlId(device.id, keyA), control = "旧名称",
+            gesture = "单击", action = "画笔", packageName = rule.packageName,
+            profileId = profile.id, planId = "default", successCount = 2, failureCount = 1, ruleId = rule.id,
+        )
+        host.usageRows = listOf(
+            paint,
+            paint.copy(gesture = "双击", action = "撤销", ruleId = null, successCount = 1, failureCount = 0),
+            paint.copy(controlId = usageControlId(device.id, keyB), action = "保存", ruleId = null,
+                successCount = 6, failureCount = 0),
+            paint.copy(packageName = null, action = "全局动作", ruleId = null, successCount = 31, failureCount = 0),
+        )
+        val edited = mutableStateOf<UsageAggregate?>(null)
+        val edit: (UsageAggregate) -> Unit = { edited.value = it }
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                val pages = rememberSaveableStateHolder()
+                if (edited.value == null) pages.SaveableStateProvider("usage") {
+                    if (shortcut) {
+                        UsageHeatWorkbench(
+                            host, state, profile, profile.devices, device.id, rule.packageName,
+                            apps = host.apps, onEditMapping = edit,
+                        )
+                    } else {
+                        UsageHeatPage(host, state, profile, host.apps, profile.devices, onEditMapping = edit)
+                    }
+                }
+            }
+        }
+        if (!shortcut) {
+            compose.onNodeWithText("最多 35 次").assertIsDisplayed()
+            compose.onNodeWithText("筛选").performClick()
+            compose.onNodeWithText("全部方案").performScrollTo().performClick()
+            compose.onNodeWithText("8BitDo Micro · 绘画软件 · 绘画方案").performClick()
+            compose.onNodeWithText("收起筛选").performClick()
+        }
+        compose.onNodeWithText("最多 6 次").assertIsDisplayed()
+        compose.onNodeWithContentDescription("B").assertIsSelected()
+        compose.onNodeWithContentDescription("A").performClick()
+        compose.onNodeWithTag("usageHeatRow:${paint.controlId}").assertIsSelected()
+        compose.onNodeWithText("触发 4 次 · 失败 1 次").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("画笔 · 3 次").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("双击 · 1 次").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("编辑「画笔」映射").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(paint, edited.value)
+            edited.value = null
+        }
+        compose.onNodeWithText("最多 6 次").assertIsDisplayed()
+        compose.onNodeWithContentDescription("A").assertIsSelected()
+        compose.onNodeWithText("A · 使用明细").performScrollTo().assertIsDisplayed()
+    }
 
     @Test
     fun rotatedQ36FitsInsideHeatPanel() {

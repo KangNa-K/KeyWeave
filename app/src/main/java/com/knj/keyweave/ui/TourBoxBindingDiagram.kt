@@ -1,6 +1,7 @@
 package com.knj.keyweave.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.Icon
@@ -26,13 +27,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -67,6 +68,7 @@ private data class TourBoxBindingLabel(
     val selected: Boolean,
     val pairedDirections: Boolean = false,
     val activeDirection: TourBoxControl? = null,
+    val missingDirection: TourBoxControl? = null,
     val anchors: List<Offset> = listOf(anchor),
     val combination: Boolean = false,
 ) {
@@ -109,8 +111,12 @@ internal fun TourBoxBindingDiagram(
     heatLevels: Map<TourBoxControl, Float> = emptyMap(),
 ) {
     val geometry = remember(model) { tourBoxControlsFor(model).associateBy { it.id } }
-    val showCombination = combinationMode && usageCounts == null
-    val dimBoundControls = onlyEmpty && usageCounts == null
+    val heatMode = usageCounts != null || heatLevels.isNotEmpty()
+    val showCombination = combinationMode && !heatMode
+    val dimBoundControls = onlyEmpty && !heatMode
+    val emptyControls = if (dimBoundControls) {
+        TourBoxControl.entries.filterTo(mutableSetOf()) { it.id in geometry && it !in actions }
+    } else emptySet()
     fun buttonLabel(control: TourBoxControl): TourBoxBindingLabel? {
         val key = geometry[control.id] ?: return null
         val title = directionTitles[control] ?: tourBoxWheelNames[control]?.let { "$it · 按下" }
@@ -133,7 +139,7 @@ internal fun TourBoxBindingDiagram(
             val wheelName = tourBoxWheelNames[control] ?: continue
             val directions = wheelControls.getValue(control).filter { it.id in geometry }
             if (directions.isEmpty()) continue
-            val activeDirection = selected?.takeIf { it in directions } ?: directions.firstOrNull { it in pressedControls }
+            val activeDirection = directions.firstOrNull { it in pressedControls } ?: selected?.takeIf { it in directions }
             val face = geometry.getValue(control.id)
             val turn = if (control == SCROLL_CLICK) "滚动" else "转动"
             val anchor = when (control) {
@@ -145,6 +151,7 @@ internal fun TourBoxBindingDiagram(
                 control, "$wheelName · $turn", anchor,
                 directions.mapNotNull(actions::get), selected = activeDirection != null,
                 pairedDirections = true, activeDirection = activeDirection,
+                missingDirection = directions.singleOrNull { it in emptyControls },
             ))
         }
     }
@@ -175,9 +182,7 @@ internal fun TourBoxBindingDiagram(
     }
 
     val colors = MaterialTheme.colorScheme
-    val darkTheme = isSystemInDarkTheme()
-    val leader = colors.outline.copy(alpha = if (selected != null) .34f else if (darkTheme) .49f else .44f)
-    val dimmedLeader = colors.outline.copy(alpha = if (darkTheme) .22f else .14f)
+    val leaders = rememberDiagramLeaders(selected != null || pressedControls.isNotEmpty())
     val density = LocalDensity.current
     val fontScale = density.fontScale.coerceAtLeast(1f)
     val rows = maxOf(left.size, right.size + directions.size)
@@ -193,7 +198,7 @@ internal fun TourBoxBindingDiagram(
     val labelContent: @Composable (TourBoxBindingLabel, Int) -> Unit = { label, group ->
         val reveal = if (intro == null) Modifier else Modifier.graphicsLayer { alpha = intro.frame.labelAlpha(group) }
         when {
-            usageCounts == null -> TourBoxBindingLabelRow(label, slotHeight, onlyEmpty, enabled, reveal) {
+            usageCounts == null -> TourBoxBindingLabelRow(label, slotHeight, dimBoundControls, enabled, reveal) {
                 if (!label.combination) {
                     if (label.pairedDirections) onChooseRotary(label.control) else onChoose(label.control)
                 }
@@ -228,16 +233,19 @@ internal fun TourBoxBindingDiagram(
 
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("tourBoxBindingDiagram")) {
         val availableWidth = if (constraints.hasBoundedWidth) maxWidth else 988.dp * fontScale
-        val gap = if (availableWidth > 800.dp) 32.dp else 16.dp
+        val gap = ((availableWidth - 640.dp) * .1f + 16.dp).coerceIn(16.dp, 32.dp)
         val labelWidth = (availableWidth * .24f).coerceIn(136.dp * fontScale, 220.dp * fontScale)
-        val imageWidth = (availableWidth - labelWidth * 2 - gap * 2).coerceAtMost(500.dp)
+        val maxImageWidth = (viewportHeight * (tourBoxViewportWidth / tourBoxViewportHeight)).coerceIn(500.dp, 600.dp)
+        val imageWidth = (availableWidth - labelWidth * 2 - gap * 2).coerceAtMost(maxImageWidth)
 
         if (imageWidth < 180.dp) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                val fitWidth = (viewportHeight * (tourBoxViewportWidth / tourBoxViewportHeight))
+                    .coerceIn(216.dp, 360.dp)
                 TourBoxDeviceImage(model, selected, enabled,
-                    Modifier.widthIn(max = 360.dp).testTag("tourBoxDiagramDevice"),
+                    Modifier.widthIn(max = fitWidth).testTag("tourBoxDiagramDevice"),
                     pressedControls, additionalSelection, intro,
-                    onChooseControl = onChoose, heatLevels = heatLevels)
+                    onChooseControl = onChoose, highlightedControls = emptyControls, heatLevels = heatLevels, heatMode = heatMode)
                 val labels = left + right + directions
                 labels.forEachIndexed { index, label -> labelContent(label, index * 3 / labels.size) }
             }
@@ -256,23 +264,17 @@ internal fun TourBoxBindingDiagram(
                 val imageTop = (size.height - imageHeight.toPx()) / 2f
                 val imageRight = imageLeft + imageWidth.toPx()
                 val step = slotHeight.toPx()
-                val endpointRadius = 2.5.dp.toPx()
 
                 fun imagePoint(anchor: Offset) = Offset(
                     imageLeft + anchor.x / tourBoxViewportWidth * imageWidth.toPx(),
                     imageTop + anchor.y / tourBoxViewportHeight * imageHeight.toPx(),
                 )
 
-                fun drawLeader(path: Path, anchor: Offset, highlight: Boolean, dimmed: Boolean, progress: Float = 1f) {
+                fun drawLeader(path: Path, anchor: Offset?, highlight: Boolean, dimmed: Boolean, progress: Float = 1f) {
                     if (progress <= 0f) return
-                    val color = when {
-                        highlight -> colors.primary
-                        dimmed -> dimmedLeader
-                        else -> leader
-                    }
                     val visible = if (trace != null && progress < 1f) trace.trace(path, progress) else path
-                    drawPath(visible, color, style = Stroke(if (highlight) 1.75.dp.toPx() else 1.dp.toPx()))
-                    if (highlight || progress >= 1f) drawCircle(color, if (highlight) endpointRadius else 1.8.dp.toPx(), anchor)
+                    val endpoint = anchor.takeIf { highlight || progress >= 1f }
+                    leaders.draw(this, visible, endpoint, highlight, dimmed)
                 }
 
                 fun drawColumn(column: List<TourBoxBindingLabel>, onLeft: Boolean, highlight: Boolean) {
@@ -302,7 +304,8 @@ internal fun TourBoxBindingDiagram(
                                     lineTo(bend + (labelEdge - edge) * .12f, y)
                                     lineTo(labelEdge, y)
                                 }
-                                drawLeader(path, anchor, highlight, dimBoundControls && label.actions.isNotEmpty(),
+                                val dimmed = dimBoundControls && label.actions.isNotEmpty() && label.missingDirection == null
+                                drawLeader(path, anchor, highlight, dimmed,
                                     frame?.leaderProgress(label.revealGroup) ?: 1f)
                             } else {
                                 val branches = anchors.sortedWith(compareBy<Offset> { it.y }.thenBy { if (onLeft) it.x else -it.x })
@@ -321,7 +324,7 @@ internal fun TourBoxBindingDiagram(
                                     lineTo(labelEdge, y)
                                 }
                                 drawLeader(path, Offset(bendX, y), highlight, dimBoundControls && label.actions.isNotEmpty())
-                                if (highlight) anchors.forEach { drawCircle(colors.primary, endpointRadius, it) }
+                                if (highlight) anchors.forEach { drawCircle(colors.primary, 2.75.dp.toPx(), it) }
                             }
                         }
                     }
@@ -370,7 +373,8 @@ internal fun TourBoxBindingDiagram(
                                 }
                                 lineTo(labelEdge, y)
                             }
-                            drawLeader(path, anchor, highlight, dimBoundControls && label.actions.isNotEmpty(), branch)
+                            drawLeader(path, anchor.takeIf { highlight }, highlight,
+                                dimBoundControls && label.actions.isNotEmpty(), branch)
                         }
                     }
                 }
@@ -385,7 +389,7 @@ internal fun TourBoxBindingDiagram(
                     TourBoxDeviceImage(model, selected, enabled,
                         Modifier.testTag("tourBoxDiagramDevice"),
                         pressedControls, additionalSelection, intro,
-                        onChooseControl = onChoose, heatLevels = heatLevels)
+                        onChooseControl = onChoose, highlightedControls = emptyControls, heatLevels = heatLevels, heatMode = heatMode)
                 }
                 Column(Modifier.align(AbsoluteAlignment.CenterLeft).width(labelWidth)) {
                     left.forEach { labelContent(it, it.revealGroup) }
@@ -416,7 +420,7 @@ private fun TourBoxBindingLabelRow(
     BindingDiagramLabelRow(
         title = label.title, name = name, actionSummary = actions, selected = label.selected,
         height = height, enabled = enabled, modifier = modifier.testTag("tourBoxLabel:${label.key}"),
-        onlyEmpty = onlyEmpty, combination = label.combination, onClick = onClick,
+        onlyEmpty = onlyEmpty && label.missingDirection == null, combination = label.combination, onClick = onClick,
     ) { actionColor ->
         val colors = MaterialTheme.colorScheme
         @Composable
@@ -429,7 +433,13 @@ private fun TourBoxBindingLabelRow(
                 direction?.directionSymbol())
         }
 
-        if (label.actions.size == 1) {
+        if (label.missingDirection != null && label.actions.size == 1) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.weight(1f)) { Binding(label.actions.single()) }
+                Text("${label.missingDirection.directionSymbol()} +", style = MaterialTheme.typography.labelMedium,
+                    color = colors.primary)
+            }
+        } else if (label.actions.size == 1) {
             Binding(label.actions.single())
         } else if (label.actions.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -459,7 +469,11 @@ internal fun BindingDiagramLabelRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
-    val titleStyle = type.titleMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp)
+    val titleStyle = type.titleSmall.copy(
+        fontSize = 15.sp,
+        lineHeight = 19.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+    )
     val empty = actionSummary.isEmpty()
     val actionColor = when {
         selected -> colors.onPrimaryContainer
@@ -467,31 +481,38 @@ internal fun BindingDiagramLabelRow(
         onlyEmpty || empty -> colors.onSurfaceVariant
         else -> colors.onSurface
     }
+    val shape = MaterialTheme.shapes.medium
     val background = when {
-        selected -> Modifier.background(colors.primaryContainer)
-        onlyEmpty && empty -> Modifier.background(colors.primary.copy(alpha = .09f))
+        selected -> Modifier.background(colors.primaryContainer).border(1.dp, colors.primary, shape)
+        onlyEmpty && empty -> Modifier.background(colors.primary.copy(alpha = .08f))
+        onlyEmpty -> Modifier.alpha(.48f)
         else -> Modifier
     }
     val verticalPadding = if (combination) 4.dp else ((height - 48.dp) / 2).coerceIn(0.dp, 2.dp)
     Column(
         modifier = modifier.fillMaxWidth().height(height).padding(vertical = verticalPadding)
-            .clip(RoundedCornerShape(12.dp)).then(background)
+            .clip(shape).then(background)
             .then(if (combination) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick))
             .clearAndSetSemantics {
                 this.selected = selected
                 contentDescription = "$name，${actionSummary.ifEmpty { unavailable ?: "未绑定" }}"
             }
-            .padding(horizontal = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+            .padding(horizontal = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             leadingIcon?.invoke(actionColor)
             Text(title, Modifier.weight(1f), style = titleStyle,
                 maxLines = if (combination) 2 else 1, overflow = TextOverflow.Ellipsis, color = actionColor)
             if (unavailable != null) {
-                Text(unavailable, style = type.labelMedium, color = actionColor, maxLines = 1)
+                val warning = if (isSystemInDarkTheme()) Color(0xFFFFC568) else Color(0xFF925200)
+                Text(unavailable, style = type.labelMedium, color = warning, maxLines = 1)
             } else if (empty && !combination) {
-                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = actionColor)
+                val accent = if (selected || onlyEmpty) colors.primary else colors.outline
+                Icon(Icons.Outlined.Add, null,
+                    Modifier.size(18.dp).border(1.dp, accent.copy(alpha = .55f), CircleShape).padding(2.dp),
+                    tint = accent)
             }
         }
         binding(actionColor)

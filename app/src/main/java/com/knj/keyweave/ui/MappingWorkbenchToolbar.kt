@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -25,32 +26,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -74,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.constrainWidth
-import com.knj.keyweave.model.Profile
 import com.knj.keyweave.model.ScopedPlans
 import androidx.compose.material.icons.outlined.Check
 import kotlin.math.roundToInt
@@ -89,12 +80,16 @@ internal enum class ChoiceRemoval(val label: String, val description: String) {
     DEVICE("移除", "移除历史设备"),
 }
 
-internal data class WorkbenchChoice(val id: String?, val label: String, val removal: ChoiceRemoval? = null)
+internal data class WorkbenchChoice(
+    val id: String?,
+    val label: String,
+    val removal: ChoiceRemoval? = null,
+    val detail: (() -> String)? = null,
+)
 
 @Composable
 internal fun MappingWorkbenchToolbar(
     state: UiState,
-    profile: Profile?,
     devices: List<WorkbenchChoice>,
     selectedDevice: String?,
     scopes: List<WorkbenchChoice>,
@@ -113,109 +108,80 @@ internal fun MappingWorkbenchToolbar(
     onScope: (String?) -> Unit,
     onRemoveScope: (String) -> Unit,
     onChooseApp: () -> Unit,
-    onMenus: () -> Unit,
-    onPresets: () -> Unit,
     onPause: () -> Unit,
     onAccess: () -> Unit,
-    onDevices: () -> Unit,
-    onSettings: () -> Unit,
 ) {
     val effectiveWidth = width / LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val compactTablet = tourBox && effectiveWidth in 960f..<1050f
-    val singleRow = effectiveWidth >= 1050f || compactTablet
-    val narrow = effectiveWidth < 625f
-    ManagementPanel(modifier, padding = if (singleRow && !compactTablet) 14.dp else 6.dp) {
-        val controls: @Composable RowScope.() -> Unit = {
-            WorkbenchPicker(
-                "设备", devices, selectedDevice, ready, onDevice, extraLabel = "设备检查与试按", onExtra = onDevices,
-                onTourBoxModelPicker = onModelPicker.takeIf { tourBox },
-                connected = deviceConnected, icon = null, onRemove = onRemoveDevice,
-                modifier = Modifier.weight(1.6f, fill = !singleRow).widthIn(max = 255.dp),
-                narrow = narrow,
-            )
-            VerticalDivider(Modifier.height(24.dp))
+    val singleRow = effectiveWidth >= 700f
+    val narrow = effectiveWidth < 545f
+    ManagementPanel(modifier, padding = WorkspaceHeaderPadding) {
+        val scopeAndPlan: @Composable RowScope.() -> Unit = {
             WorkbenchPicker("全局", scopes, selectedScope, ready, onScope, extraLabel = "选择应用", onExtra = onChooseApp,
-                onRemove = onRemoveScope,
-                narrow = narrow, modifier = Modifier.weight(.9f, fill = !singleRow).widthIn(max = 174.dp))
-            VerticalDivider(Modifier.height(24.dp))
-            WorkbenchPicker("方案", plans?.plans.orEmpty().map { WorkbenchChoice(it.id, it.name) }, plans?.activeId, ready,
-                onPick = { it?.let(onPlan) }, icon = Icons.Outlined.Layers, narrow = narrow,
-                onPlanAction = onPlanAction,
-                modifier = Modifier.weight(1f, fill = !singleRow).widthIn(max = 165.dp))
+                onRemove = onRemoveScope, narrow = narrow,
+                modifier = Modifier.weight(1f, fill = !singleRow).widthIn(max = 220.dp))
+            VerticalDivider(Modifier.height(20.dp))
+            val planWidth = Modifier.weight(1f, fill = !singleRow).widthIn(max = 220.dp)
+            if (plans == null) {
+                TextButton(
+                    onClick = { onPlanAction(PlanAction.SHARE) },
+                    enabled = ready && state.config.profiles.any { it.id == state.config.activeProfileId },
+                    modifier = planWidth,
+                ) {
+                    Text(PlanAction.SHARE.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else {
+                WorkbenchPicker("方案", plans.plans.map { WorkbenchChoice(it.id, it.name) }, plans.activeId, ready,
+                    onPick = { it?.let(onPlan) }, icon = Icons.Outlined.Layers, narrow = narrow,
+                    onPlanAction = onPlanAction, selectedDescription = "当前方案", modifier = planWidth)
+            }
         }
-        val actions: @Composable RowScope.() -> Unit = {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (singleRow) 6.dp else 0.dp)) {
+            WorkspaceMenuButton()
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WorkbenchPicker(
+                    "设备", devices, selectedDevice, ready, onDevice,
+                    onTourBoxModelPicker = onModelPicker.takeIf { tourBox },
+                    connected = deviceConnected, icon = null, onRemove = onRemoveDevice,
+                    modifier = Modifier.weight(1.4f, fill = !singleRow).widthIn(max = 300.dp), narrow = narrow,
+                )
+                if (singleRow) {
+                    VerticalDivider(Modifier.height(20.dp))
+                    scopeAndPlan()
+                }
+            }
             val colors = MaterialTheme.colorScheme
             val paused = state.config.paused
+            val running = state.accessibilityReady && !paused
             val status = when {
                 !state.accessibilityReady -> state.accessibility.action
                 paused -> if (narrow) "已暂停" else "映射已暂停"
                 else -> if (narrow) "运行中" else "映射运行中"
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ToolbarAction("软件预设", Icons.Outlined.Apps, effectiveWidth >= 455f && !compactTablet, ready && profile != null, onPresets)
-                ToolbarAction("自定义菜单", Icons.AutoMirrored.Outlined.List, !narrow, ready && profile != null, onMenus)
-                ToolbarAction("设置与更新", Icons.Outlined.Settings, !narrow, ready, onSettings)
-            }
-            if (!narrow) VerticalDivider(Modifier.height(24.dp))
             FilledTonalButton(
                 onClick = if (state.accessibilityReady) onPause else onAccess,
                 enabled = ready && !state.accessibility.waiting,
-                modifier = (if (singleRow) Modifier else Modifier.weight(1f, fill = false)).semantics {
+                modifier = Modifier.widthIn(max = (width.dp * .42f).coerceAtMost(220.dp)).semantics {
                     if (state.accessibilityReady) onClick(if (paused) "恢复映射" else "暂停映射", null)
                 },
-                colors = ButtonDefaults.filledTonalButtonColors(colors.surfaceContainerHigh, colors.onSurfaceVariant),
-                contentPadding = PaddingValues(horizontal = if (narrow) 10.dp else 16.dp, vertical = 8.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    if (running) colors.tertiary.copy(alpha = .12f) else colors.surfaceContainerHigh,
+                    if (running) colors.tertiary else colors.onSurfaceVariant,
+                ),
+                contentPadding = PaddingValues(horizontal = if (narrow) 8.dp else 14.dp, vertical = 8.dp),
             ) {
-                Text(status, Modifier.weight(1f, fill = false))
+                Text(status, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (state.accessibilityReady) {
                     Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, null,
-                        Modifier.padding(start = 6.dp).size(20.dp))
+                        Modifier.padding(start = 6.dp).size(18.dp))
                 }
             }
         }
-        if (singleRow) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically, content = controls)
-                actions()
-            }
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = if (narrow) Arrangement.SpaceBetween else Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically) {
-                actions()
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = controls)
+        if (!singleRow) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, content = scopeAndPlan)
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ToolbarAction(
-    label: String,
-    icon: ImageVector,
-    showLabel: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    if (!showLabel) {
-        TooltipBox(
-            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-            tooltip = { PlainTooltip { Text(label) } },
-            state = rememberTooltipState(),
-        ) {
-            IconButton(onClick, enabled = enabled, colors = IconButtonDefaults.iconButtonColors(
-                contentColor = colors.onSurfaceVariant,
-            )) { Icon(icon, label, Modifier.size(20.dp)) }
-        }
-        return
-    }
-    TextButton(onClick, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant)) {
-        Icon(icon, null, Modifier.size(20.dp))
-        Text(label, Modifier.padding(start = 6.dp), maxLines = 1)
     }
 }
 
@@ -245,6 +211,7 @@ internal fun WorkbenchPicker(
     connected: Boolean? = null,
     onRemove: ((String) -> Unit)? = null,
     onPlanAction: ((PlanAction) -> Unit)? = null,
+    selectedDescription: String? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -293,27 +260,27 @@ internal fun WorkbenchPicker(
                         )
                     }
                 } else {
-                    DropdownMenuItem(text = { Text(choice.label) }, onClick = pick, trailingIcon = {
-                        if (onPlanAction != null && selected == choice.id) Icon(Icons.Outlined.Check, "当前方案")
+                    DropdownMenuItem(text = {
+                        Column {
+                            Text(choice.label)
+                            choice.detail?.let { detail -> SupportingText(remember(choice) { detail() }) }
+                        }
+                    }, onClick = pick, trailingIcon = {
+                        if (selected == choice.id && selectedDescription != null) {
+                            Icon(Icons.Outlined.Check, selectedDescription)
+                        }
                     })
                 }
             }
             if (onPlanAction != null) {
-                if (choices.isEmpty()) {
-                    DropdownMenuItem(text = { Text(PlanAction.SHARE.label) }, onClick = {
-                        expanded = false
-                        onPlanAction(PlanAction.SHARE)
-                    })
-                } else {
-                    HorizontalDivider()
-                    PlanAction.entries.forEach { action ->
-                        DropdownMenuItem(text = { Text(action.label) },
-                            enabled = action != PlanAction.DELETE || choices.size > 1,
-                            onClick = {
-                                expanded = false
-                                onPlanAction(action)
-                            })
-                    }
+                HorizontalDivider()
+                PlanAction.entries.forEach { action ->
+                    DropdownMenuItem(text = { Text(action.label) },
+                        enabled = action != PlanAction.DELETE || choices.size > 1,
+                        onClick = {
+                            expanded = false
+                            onPlanAction(action)
+                        })
                 }
             }
             if (onTourBoxModelPicker != null) {

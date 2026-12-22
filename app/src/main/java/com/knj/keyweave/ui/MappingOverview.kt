@@ -11,9 +11,10 @@ import com.knj.keyweave.model.padControls
 import com.knj.keyweave.model.microKeyboard
 import com.knj.keyweave.model.readMicroKeys
 import com.knj.keyweave.model.resolveHidKey
+import com.knj.keyweave.model.normalized
+import com.knj.keyweave.model.resolveCustomSignal
 
 import android.view.KeyEvent
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -201,6 +202,9 @@ internal fun MappingOverview(
     diagram: DeviceDiagram.Pad? = pad?.padDiagram,
     settings: HidSettings = HidSettings(),
     customTemplate: CustomDeviceTemplate? = null,
+    customDevice: DeviceIdentity? = null,
+    editingKey: InputControl.Key? = null,
+    physicalSelectionEnabled: Boolean = true,
     customMotion: CustomDeviceMotion = CustomDeviceMotion(),
     searchEnabled: Boolean = pad == null && customTemplate == null,
     readerStatus: String = "",
@@ -267,7 +271,7 @@ internal fun MappingOverview(
         if (signal.sequence == lastPhysicalSequence) return@LaunchedEffect
         lastPhysicalSequence = signal.sequence
         val device = pad ?: return@LaunchedEffect
-        if (diagram != DeviceDiagram.Q36Pro || !showPad || !ready || !captureReady || editorContent != null ||
+        if (!physicalSelectionEnabled || diagram != DeviceDiagram.Q36Pro || !showPad || !ready || !captureReady || editorContent != null ||
             signal.deviceId != device.id || !signal.down || signal.repeat
         ) return@LaunchedEffect
 
@@ -332,7 +336,7 @@ internal fun MappingOverview(
         browserOpen = false
         onSelect(null)
     }
-    BackHandler(enabled = ready && browsing, onBack = ::dismissPane)
+    WorkspaceBackHandler(enabled = ready && browsing, onBack = ::dismissPane)
 
     BindingWorkbenchPanes(
         expanded = expanded,
@@ -476,7 +480,7 @@ internal fun MappingOverview(
                             slot != null && (diagram == DeviceDiagram.Q36Pro || diagram == DeviceDiagram.Q37Pro) ->
                                 if (captureReady) "${keyTitle(slot)} · 请按一下设备上的对应按键完成校准。"
                                 else "请连接设备并开启无障碍后再校准。"
-                            slot != null -> "${keyTitle(slot)} · 请在设备检查的「诊断与校准」中选择此键并录入信号。"
+                            slot != null -> "${keyTitle(slot)} · 请在「设备与连接 → 诊断与校准」中选择此键并录入信号。"
                             diagram == DeviceDiagram.Q37Pro && captureReady -> "点击待校准键位，再操作设备上的对应控件。"
                             diagram == DeviceDiagram.Q36Pro && captureReady -> "点击待校准键位，再按一下设备上的对应按键。"
                             diagram == DeviceDiagram.Q36Pro || diagram == DeviceDiagram.Q37Pro -> "连接设备并开启无障碍后，点击待校准键位即可校准。"
@@ -529,8 +533,23 @@ internal fun MappingOverview(
                         }
                     }
                     if (showCustom) item(key = "custom/" + customTemplate.id) {
+                        val signal = editingKey ?: selected?.physical?.control as? InputControl.Key
+                        val selectedSlot = remember(customTemplate, customDevice, settings, signal) {
+                            if (customDevice == null || signal == null) null else {
+                                customTemplate.controls.firstNotNullOfOrNull { control ->
+                                    CustomSignalSlot.entries.firstOrNull { slot ->
+                                        val raw = control.signal(slot) ?: return@firstOrNull false
+                                        customDevice.resolveCustomSignal(settings, raw)?.normalized() == signal.normalized()
+                                    }?.let { control.id to it }
+                                }
+                            }
+                        }
                         CustomBindingDiagram(
-                            template = requireNotNull(customTemplate),
+                            template = customTemplate,
+                            device = customDevice,
+                            settings = settings,
+                            selectedControlId = selectedSlot?.first,
+                            selectedSlot = selectedSlot?.second,
                             entries = entries.filter { it.deviceId in customTemplate.boundDeviceIds },
                             motion = customMotion,
                             recentInput = recentInput?.takeIf { it.deviceId in customTemplate.boundDeviceIds },

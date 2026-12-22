@@ -52,6 +52,7 @@ import com.knj.keyweave.model.SystemAction
 import com.knj.keyweave.model.TriggerGesture
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
+import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.PlanBarPosition
 import com.knj.keyweave.model.PlanBarSettings
 import com.knj.keyweave.model.plansFor
@@ -775,7 +776,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                 delay(7_000)
                 if (menuJoystick === session && !session.receivedMotion) {
                     val message = if (entry.identity.isQ36ProKMode()) {
-                        "Q36 K 档已连接，尚未收到体感位移。请在 HID 诊断与校准中检测体感输入"
+                        "Q36 K 档已连接，尚未收到体感位移。请在「设备与连接 → 诊断与校准」中检测体感输入"
                     } else {
                         "尚未收到摇杆或体感输入，请检查连接并重新检测输入"
                     }
@@ -1708,7 +1709,16 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (hidEntry != null && rawSignal != null && input !in protocolPresses &&
             handleMenuJoystickInput(hidEntry, input.connection, rawSignal, pressed)) return
         if (pressed) {
-            if (input in protocolPresses) return
+            if (input in protocolPresses) {
+                // A BLE reconnect or a lost release edge can leave this guard armed.
+                // A recording request must still be able to capture the next physical press.
+                val canRecapture = learnRequest?.let { request ->
+                    !request.result.isCompleted &&
+                        (request.filter == null || request.filter == device.id || request.filter in device.ruleAliases())
+                } == true
+                if (!canRecapture) return
+                protocolPresses.remove(input)
+            }
             if (rotaryAt != null) {
                 rotaryQueue.supersede(input.connection, (input.control as InputControl.TourBox).code)
             }
@@ -2327,6 +2337,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
 
     suspend fun learn(deviceId: String?, probe: Boolean = false, raw: Boolean = false): UiLearnedInput {
         cancelLearn()
+        resetTourBoxInputStateForLearning(deviceId)
         val request = LearnRequest(deviceId, probe, raw, CompletableDeferred())
         learnRequest = request
         refreshWheels()
@@ -2351,6 +2362,37 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         learnRequest?.result?.cancel()
         learnRequest = null
         refreshWheels()
+    }
+
+    private fun resetTourBoxInputStateForLearning(deviceId: String?) {
+        val connections = buildSet {
+            deviceId?.let { add(tourBoxConnection(it)) }
+            store.config.value.activeProfile.devices
+                .filter { it.transport == Transport.TOURBOX_USB || it.transport == Transport.TOURBOX_BLE }
+                .forEach { add(tourBoxConnection(it.id)) }
+            protocolPresses.keys.mapTo(this) { it.connection }
+            activeGestures.keys.mapTo(this) { it.connection }
+            pendingTaps.keys.mapTo(this) { it.input.connection }
+            running.values.mapTo(this) { it.control.connection }
+        }.filterTo(mutableSetOf()) { it.startsWith("tourbox:") }
+
+        connections.forEach { connection ->
+            protocolPresses.keys.removeAll { it.connection == connection }
+            router.removeConnection(connection)
+            activeGestures.entries.removeAll { (input, press) ->
+                if (input.connection != connection) return@removeAll false
+                press.holdJob?.cancel()
+                true
+            }
+            pendingTaps.entries.removeAll { (key, pending) ->
+                if (key.input.connection != connection) return@removeAll false
+                pending.job?.cancel()
+                true
+            }
+            running.values.toList().filter { it.control.connection == connection }
+                .forEach { it.job?.cancel() }
+        }
+        tourBox.resetPressedControls()
     }
 
     private fun synchronizeConfig() {

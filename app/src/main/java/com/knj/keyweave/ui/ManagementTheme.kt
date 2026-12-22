@@ -1,5 +1,6 @@
 package com.knj.keyweave.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,9 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 private val LightBackground = Color(0xFFF2F4F7)
 private val DarkBackground = Color(0xFF111316)
@@ -34,7 +38,13 @@ private val ManagementLightColors = lightColorScheme(
     secondaryContainer = Color(0xFFF0F2F5),
     onSecondaryContainer = Color(0xFF354050),
     tertiary = Color(0xFF087D5B),
+    onTertiary = Color.White,
     tertiaryContainer = Color(0xFFC0ECE0),
+    onTertiaryContainer = Color(0xFF05543F),
+    error = Color(0xFFB42332),
+    onError = Color.White,
+    errorContainer = Color(0xFFFFE8EB),
+    onErrorContainer = Color(0xFF8A1628),
     surface = LightBackground,
     surfaceContainer = Color.White,
     surfaceContainerLowest = Color.White,
@@ -60,7 +70,13 @@ private val ManagementDarkColors = darkColorScheme(
     secondaryContainer = Color(0xFF292E36),
     onSecondaryContainer = Color(0xFFD9DFE9),
     tertiary = Color(0xFF4DD2A0),
+    onTertiary = Color(0xFF002F23),
     tertiaryContainer = Color(0xFF0C5045),
+    onTertiaryContainer = Color(0xFFA5F7DA),
+    error = Color(0xFFFFA6AC),
+    onError = Color(0xFF500917),
+    errorContainer = Color(0xFF54232E),
+    onErrorContainer = Color(0xFFFFD9DE),
     surface = DarkBackground,
     surfaceContainer = Color(0xFF1B1E23),
     surfaceContainerLowest = Color(0xFF0B0E13),
@@ -86,9 +102,12 @@ private val ManagementShapes = Shapes(
 
 private val ManagementTypography = Typography().let { base ->
     base.copy(
-        titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-        titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-        titleSmall = base.titleSmall.copy(fontWeight = FontWeight.Medium),
+        titleLarge = base.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium),
+        titleMedium = base.titleMedium.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+        titleSmall = base.titleSmall.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+        bodyMedium = base.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp),
+        bodySmall = base.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+        labelMedium = base.labelMedium.copy(fontSize = 13.sp, lineHeight = 16.sp, letterSpacing = 0.sp),
     )
 }
 
@@ -103,9 +122,15 @@ fun KeyWeaveManagementTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
+private fun defaultPanelPadding(): Dp {
+    val width = LocalWindowInfo.current.containerSize.width
+    return if (width < with(LocalDensity.current) { 600.dp.roundToPx() }) 12.dp else 16.dp
+}
+
+@Composable
 internal fun ManagementPanel(
     modifier: Modifier = Modifier,
-    padding: Dp = 16.dp,
+    padding: Dp = defaultPanelPadding(),
     intro: DeviceLaunchIntro? = null,
     content: @Composable ColumnScope.(NestedCorners) -> Unit,
 ) {
@@ -116,6 +141,7 @@ internal fun ManagementPanel(
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .72f)),
     ) {
         val background = MaterialTheme.colorScheme.background
         val backdrop = if (intro == null) Modifier else Modifier.drawBehind {

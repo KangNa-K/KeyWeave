@@ -37,7 +37,15 @@ class UsageHeatWorkbenchTest {
         val right = compose.onNodeWithTag("usageHeatStatistics").fetchSemanticsNode().boundsInRoot
         assertEquals(left.top, right.top, 1f)
         assertEquals(left.bottom, right.bottom, 1f)
-        assertEquals(.70f, left.width / (left.width + right.width), .01f)
+        val contentWidth = left.width + right.width
+        val expectedWidth = with(compose.density) {
+            if (contentWidth + 12.dp.toPx() >= 1100.dp.toPx()) {
+                (contentWidth * .30f).coerceIn(360.dp.toPx(), 440.dp.toPx())
+            } else {
+                (contentWidth * .36f).coerceIn(320.dp.toPx(), 360.dp.toPx())
+            }
+        }
+        assertEquals(expectedWidth, right.width, 1f)
         compose.onNodeWithText("最多 26 次").assertIsDisplayed()
         compose.onNodeWithText("TourBox Elite Plus · 近 7 天 · 全局映射").assertIsDisplayed()
         val before = faceColor(KNOB_CLICK)
@@ -80,6 +88,17 @@ class UsageHeatWorkbenchTest {
         compose.onNodeWithTag(rowTag(DIAL_CCW)).assertIsDisplayed().assertIsSelected()
     }
 
+    @Test fun narrowDetailHandleResizesAndDismissesStatistics() = withWorkbench(narrow = true) { _, _ ->
+        val handle = compose.onNodeWithContentDescription("拖动调整详情高度")
+        val panel = compose.onNodeWithTag("bindingDetailPane")
+        val height = panel.fetchSemanticsNode().size.height.toFloat()
+        handle.performTouchInput { swipe(center, center - Offset(0f, height * .20f), 420) }
+        val expandedHeight = panel.fetchSemanticsNode().size.height
+        assertTrue("Drag up expands the statistics", expandedHeight > height * 1.10f)
+        handle.performTouchInput { swipe(center, center + Offset(0f, expandedHeight * .85f), 480) }
+        compose.onNodeWithText("已返回设备图").assertIsDisplayed()
+    }
+
     @Test fun darkWorkbenchKeepsWheelHeat() = withWorkbench(dark = true) { _, _ ->
         assertNotEquals(faceColor(SCROLL_CLICK), faceColor(KNOB_CLICK))
         screenshot("heat-workbench-dark")
@@ -95,6 +114,14 @@ class UsageHeatWorkbenchTest {
         compose.onNodeWithText("测试读取失败").assertIsDisplayed()
         compose.onNodeWithContentDescription("隐藏使用热力").performClick()
         compose.onNodeWithText("已返回设备图").assertIsDisplayed()
+    }
+
+    @Test fun retryLoadsStatisticsWithoutLeavingTheDiagram() = withWorkbench(failure = true) { _, _ ->
+        compose.onNodeWithText("测试读取失败").assertIsDisplayed()
+        compose.onNodeWithText("重试").performClick()
+        compose.onNodeWithText("测试读取失败").assertDoesNotExist()
+        compose.onNodeWithText("最多 26 次").assertIsDisplayed()
+        compose.onNodeWithTag(rowTag(KNOB_CW)).assertIsSelected()
     }
 
     @Test fun changingScopeClearsPreviousSelection() {
@@ -312,8 +339,12 @@ class UsageHeatWorkbenchTest {
         val scope = MainScope()
         val host = object : UiHost by backend {
             override val updates = com.knj.keyweave.update.AppUpdateController(context, scope)
+            private var failNextQuery = failure
             override suspend fun queryUsageStats(filter: UsageFilter): List<UsageAggregate> {
-                if (failure) error("测试读取失败")
+                if (failNextQuery) {
+                    failNextQuery = false
+                    error("测试读取失败")
+                }
                 return backend.usageRows
             }
         }

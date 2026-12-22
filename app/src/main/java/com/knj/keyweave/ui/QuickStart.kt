@@ -3,10 +3,16 @@ package com.knj.keyweave.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -14,16 +20,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.knj.keyweave.model.OutputAction
 import com.knj.keyweave.model.Profile
 import com.knj.keyweave.model.allRules
 import com.knj.keyweave.runtime.RuleRouter
+import com.knj.keyweave.tourbox.TourBoxControl
 
 internal fun UiState.needsQuickStart(profile: Profile, deviceId: String?): Boolean {
     if (profile.rules.isNotEmpty() || profile.scopedPlans.isNotEmpty()) return false
     if (!devicesLoaded || accessibility.waiting) return false
     return !accessibilityReady || devices.none {
         it.connected && !it.needsConfirmation && (deviceId == null || it.identity.id == deviceId)
+    }
+}
+
+@Composable
+internal fun FirstDeviceSetup(
+    model: TourBoxDiagramModel,
+    ready: Boolean,
+    onConnect: () -> Unit,
+    onPreview: (TourBoxControl) -> Unit,
+) {
+    ManagementPanel(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+            Text("连接第一台设备", style = MaterialTheme.typography.headlineSmall)
+            SupportingText("连接手柄、键盘或 TourBox，试按后即可配置动作。")
+            Button(onClick = onConnect, enabled = ready) { Text("连接设备并试按") }
+            TourBoxDeviceImage(
+                model, selectedControl = null, enabled = ready,
+                modifier = Modifier.padding(top = 12.dp).widthIn(max = 300.dp),
+                onChooseControl = onPreview,
+            )
+            SupportingText("${model.title} · 点按图中按键预览")
+        }
     }
 }
 
@@ -42,20 +74,39 @@ internal fun QuickStart(
     onAccess: (UiAccess) -> Unit,
     onResume: () -> Unit,
 ) {
-    val connected = state.devices.filter { it.connected }
     val matches = remember(profile, sample, scope) {
         if (sample == null) emptyList() else RuleRouter().apply { updateProfile(profile) }
             .preview(sample.device, sample.control, scope)
     }
     Panel {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SectionTitle("快速开始 · ${profile.name}")
-            if (connected.isNotEmpty()) {
-                SupportingText(connected.joinToString("、", prefix = "已连接 · ") { it.identity.name })
+        SectionTitle("试按预览 · ${profile.name}")
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WorkbenchPicker("试按范围", scopes, scope, ready, onScope)
+            FilledTonalButton(onProbe, enabled = ready && (state.accessibilityReady || state.tourBoxConnected)) {
+                Text(if (sample == null) "开始试按" else "再次试按")
             }
         }
-        if (connected.isEmpty()) {
-            SupportingText("键盘或手柄可通过 USB 或系统蓝牙连接。需要单独选择连接方式的设备，请在下方操作。")
+        SupportingText("按下任一设备的按键或转动旋钮，仅预览所选范围的预计动作，试按不会执行映射。")
+        if (sample != null) {
+            DiagnosticLine("试按输入", "${sample.device.name} · ${sample.control.label()}")
+            val device = state.devices.firstOrNull { it.identity.id == sample.device.id }
+            when {
+                device?.needsConfirmation == true -> SupportingText("请先在待确认列表中选择并确认这台设备，再重新试按。")
+                device?.connected != true -> SupportingText("设备已断开，请重新连接后试按。")
+                else -> {
+                    if (matches.isEmpty()) DiagnosticLine("预计动作", "此范围没有生效的绑定")
+                    matches.forEach { rule ->
+                        val origin = if (rule.packageName == null) "全局" else "应用专属"
+                        DiagnosticLine("预计动作", "${rule.outputLabel(profile.menus)} · $origin · ${rule.trigger.label()}")
+                    }
+                    TextButton({ onEdit(sample) }, enabled = ready) { Text("配置此键") }
+                }
+            }
+        }
+        HorizontalDivider()
+        DiagnosticLine("映射服务", if (state.config.paused) "已暂停" else state.accessibility.label)
+        if (state.config.paused) {
+            FilledTonalButton(onResume, enabled = ready) { Text("恢复映射") }
         }
         if (!state.accessibilityReady) {
             SupportingText(when (state.accessibility) {
@@ -71,41 +122,11 @@ internal fun QuickStart(
         if (state.backgroundRestricted) {
             TextButton({ onAccess(UiAccess.BATTERY) }, enabled = ready) { Text("后台受限 · 检查电池设置") }
         }
-        if (state.config.paused) {
-            FilledTonalButton(onResume, enabled = ready) { Text("映射已暂停 · 恢复映射") }
-        }
-        HorizontalDivider()
-        SupportingText("按键或转动旋钮，预览所选范围的绑定。试按时仅识别输入。")
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WorkbenchPicker("试按范围", scopes, scope, ready, onScope)
-            FilledTonalButton(onProbe, enabled = ready && (state.accessibilityReady || state.tourBoxConnected)) {
-                Text(if (sample == null) "开始试按" else "再次试按")
-            }
-        }
-        if (sample != null) {
-            Text("${sample.device.name} · ${sample.control.label()}")
-            val device = connected.firstOrNull { it.identity.id == sample.device.id }
-            when {
-                device == null -> SupportingText("设备已断开，请重新连接后试按。")
-                device.needsConfirmation -> SupportingText("检测到同型号设备，请在下方确认设备后重新试按。")
-                else -> {
-                    if (matches.isEmpty()) SupportingText("此范围没有生效的绑定，可检查规则和菜单开关或配置此键。")
-                    matches.forEach { rule ->
-                        val origin = if (rule.packageName == null) "全局" else "应用专属"
-                        SupportingText("$origin · ${rule.trigger.label()} → ${rule.outputLabel(profile.menus)}")
-                    }
-                    TextButton({ onEdit(sample) }, enabled = ready) { Text("配置此键") }
-                }
-            }
-        }
-        val actions = if (sample == null) profile.rules.filter { it.enabled } else matches
-        if (!state.keyboardReady && actions.any { rule ->
-                rule.actions.any {
-                    it is OutputAction.KeyStroke || it is OutputAction.Macro || it is OutputAction.Q36MotionDial
-                }
-            }) {
-            SupportingText("发送快捷键需要 Shizuku。启动服务后，允许 KeyWeave 使用。")
-            state.keyboardStatus?.let { SupportingText(it) }
+        DiagnosticLine("键盘输出", when {
+            state.keyboardReady -> "Shizuku 已就绪"
+            else -> state.keyboardStatus ?: "发送快捷键和键盘宏需要 Shizuku"
+        })
+        if (!state.keyboardReady) {
             TextButton({ onAccess(UiAccess.SHIZUKU) }, enabled = ready) { Text("连接 Shizuku") }
         }
         state.coexistenceWarning?.let { ErrorMessage(it) }

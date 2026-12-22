@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
@@ -158,6 +159,7 @@ private fun shapedKeysFor(model: TourBoxDiagramModel) = when (model) {
     else -> tourBoxShapedKeys
 }
 private val tourBoxOutlineStroke = Stroke(1.65f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+private val tourBoxSelectionStroke = Stroke(2.35f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
 internal val TourBoxControlGeometry.center: Offset
     get() = Offset(x + width / 2f, y + height / 2f)
@@ -245,10 +247,13 @@ private fun DrawScope.drawTourBoxDeviceArtwork(
     scheme: ColorScheme,
     selected: TourBoxControl? = null,
     pressed: Set<String> = emptySet(),
+    emphasized: Set<TourBoxControl> = emptySet(),
+    pressScales: Map<String, State<Float>> = emptyMap(),
     focusedMarker: String? = null,
     frame: DeviceIntroFrame? = null,
     assembly: AssemblyDrawing? = null,
     heatLevels: Map<TourBoxControl, Float> = emptyMap(),
+    heatMode: Boolean = heatLevels.isNotEmpty(),
 ) {
     val ink = colors.ink
     if (assembly != null && frame != null && !frame.shellSettled) {
@@ -257,22 +262,23 @@ private fun DrawScope.drawTourBoxDeviceArtwork(
 
     val controls = tourBoxControlsFor(model)
     val faces = shapedKeysFor(model)
-    val selectedFace = selected?.takeIf { heatLevels.isNotEmpty() }?.faceControl()
+    val selectedFace = selected?.faceControl()
     for (geometry in controls) {
         val control = tourBoxControlsById.getValue(geometry.id)
-        val isPressed = geometry.id in pressed
+        val isPressed = geometry.id in pressed && !heatMode
         val isSelected = control == selected || control == selectedFace
+        val accent = isSelected || control in emphasized
         val heat = heatLevels[control] ?: 0f
         if (control.rotary) {
             val markerWidth = when {
                 isPressed -> 2.65f
-                isSelected -> 2.2f
+                accent -> 2.2f
                 geometry.id == focusedMarker -> 2.2f
                 heat > 0f -> 1.45f + heat
                 else -> 1.45f
             }
             val color = when {
-                isPressed || isSelected || geometry.id == focusedMarker -> scheme.primary
+                isPressed || accent || geometry.id == focusedMarker -> scheme.primary
                 heat > 0f -> usageHeatFill(ink, scheme.primary, heat)
                 else -> ink
             }
@@ -282,31 +288,34 @@ private fun DrawScope.drawTourBoxDeviceArtwork(
         }
         val baseFill = if (control.usesWheelColor(model)) colors.wheel else colors.key
         val border = when {
-            isSelected && heatLevels.isNotEmpty() -> scheme.onSurface
-            isPressed || isSelected -> scheme.primary
+            isSelected && heatMode -> scheme.onSurface
+            isPressed || accent -> scheme.primary
             heat > 0f -> usageHeatFill(ink, scheme.primary, heat)
             else -> ink
         }
         val fill = when {
             isPressed -> scheme.primary
             heat > 0f -> usageHeatFill(baseFill, scheme.primary, heat)
-            isSelected && heatLevels.isEmpty() -> scheme.primaryContainer
+            accent && !heatMode -> scheme.primaryContainer
             else -> baseFill
         }
         val detail = when {
             isPressed || heat >= .55f -> scheme.onPrimary
-            isSelected && heatLevels.isEmpty() -> scheme.onPrimaryContainer
+            accent && !heatMode -> scheme.onPrimaryContainer
             else -> ink
         }
-        val outline = if (isSelected && heatLevels.isNotEmpty()) {
-            Stroke(2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        } else tourBoxOutlineStroke
+        val outline = if (isSelected || isPressed) tourBoxSelectionStroke else tourBoxOutlineStroke
         val path = faces[geometry.id]
+        val pressScale = pressScales[geometry.id]?.value ?: 1f
         if (assembly != null && frame != null) {
             with(assembly) {
                 drawKey(frame, control, geometry, path, model) {
                     drawTourBoxFace(control, geometry, path, model, fill, border, detail, outline)
                 }
+            }
+        } else if (pressScale != 1f) {
+            scale(pressScale, pivot = geometry.center) {
+                drawTourBoxFace(control, geometry, path, model, fill, border, detail, outline)
             }
         } else drawTourBoxFace(control, geometry, path, model, fill, border, detail, outline)
     }
@@ -525,25 +534,28 @@ internal fun TourBoxDeviceImage(
     onChooseControl: (TourBoxControl) -> Unit,
     highlightedControls: Set<TourBoxControl> = emptySet(),
     heatLevels: Map<TourBoxControl, Float> = emptyMap(),
+    heatMode: Boolean = heatLevels.isNotEmpty(),
 ) {
     val density = LocalDensity.current
     val scheme = MaterialTheme.colorScheme
     val colors = model.illustrationColors(isSystemInDarkTheme())
     val keyIndication = ripple(color = scheme.primary)
     val controls = tourBoxControlsFor(model)
-    val selectedFace = selectedControl?.takeIf { heatLevels.isNotEmpty() }?.faceControl()
-    val highlightedIds = (pressedControls + highlightedControls).map(TourBoxControl::id) +
-        listOfNotNull(additionalSelection?.id)
+    val selectedFace = selectedControl?.takeIf { heatMode }?.faceControl()
+    val emphasized = if (additionalSelection == null) highlightedControls else highlightedControls + additionalSelection
     val hitShapes = remember(model) { hitShapes(controls, shapedKeysFor(model)) }
-    val markerInteractions = remember(controls) {
-        controls.filter { tourBoxControlsById.getValue(it.id).rotary }.associate { it.id to MutableInteractionSource() }
+    val interactions = remember(controls) { controls.associate { it.id to MutableInteractionSource() } }
+    val pressedIds = pressedControls.mapTo(mutableSetOf()) { it.id }
+    val pressScales = mutableMapOf<String, State<Float>>()
+    var focusedMarker: String? = null
+    for ((id, source) in interactions) {
+        if (source.collectIsPressedAsState().value) pressedIds.add(id)
+        if (tourBoxControlsById.getValue(id).rotary) {
+            if (source.collectIsFocusedAsState().value) focusedMarker = id
+        } else {
+            pressScales[id] = diagramPressScale(id in pressedIds && !heatMode)
+        }
     }
-    val touchedMarkers = markerInteractions.mapNotNull { (id, source) ->
-        id.takeIf { source.collectIsPressedAsState().value }
-    }.toSet()
-    val focusedMarker = markerInteractions.mapNotNull { (id, source) ->
-        id.takeIf { source.collectIsFocusedAsState().value }
-    }.firstOrNull()
     val assembly = if (intro != null) remember { AssemblyDrawing() } else null
     val placement = if (intro != null) Modifier.onGloballyPositioned(intro::onDevicePositioned) else Modifier
 
@@ -563,20 +575,23 @@ internal fun TourBoxDeviceImage(
                         colors = colors,
                         scheme = scheme,
                         selected = selectedControl,
-                        pressed = touchedMarkers + highlightedIds,
+                        pressed = pressedIds,
+                        emphasized = emphasized,
+                        pressScales = pressScales,
                         focusedMarker = focusedMarker,
                         frame = intro?.frame,
                         assembly = assembly,
                         heatLevels = heatLevels,
+                        heatMode = heatMode,
                     )
                 }
             }
 
             for (control in controls) {
-                val isPressed = control.id in touchedMarkers || tourBoxControlsById.getValue(control.id) in pressedControls
+                val isPressed = control.id in pressedIds
                 val isSelected = control.id == selectedControl?.id || control.id == additionalSelection?.id ||
                     control.id == selectedFace?.id
-                val markerInteraction = markerInteractions[control.id]
+                val rotary = tourBoxControlsById.getValue(control.id).rotary
                 // Round edges before deriving sizes so shared edges stay disjoint in pixels.
                 val left = with(density) { (unit * control.x).roundToPx() }
                 val top = with(density) { (unit * control.y).roundToPx() }
@@ -590,8 +605,8 @@ internal fun TourBoxDeviceImage(
                         .then(if (hitShape != null) Modifier.clip(hitShape) else Modifier)
                         .clickable(
                             enabled = enabled,
-                            interactionSource = markerInteraction,
-                            indication = if (markerInteraction == null) keyIndication else null,
+                            interactionSource = interactions.getValue(control.id),
+                            indication = if (rotary) null else keyIndication,
                             role = Role.Button,
                             onClickLabel = "选择 ${control.label}",
                         ) {

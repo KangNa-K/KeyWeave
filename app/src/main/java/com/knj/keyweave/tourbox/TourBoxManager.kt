@@ -90,6 +90,12 @@ class TourBoxManager(
 
     fun onHapticsChanged() = command { ble.applyHaptics() }
 
+    /** Forget edges that may have been left behind when a transport lost its release event. */
+    fun resetPressedControls() = command {
+        mutablePressedControls.value = emptySet()
+        mutableLatestPress.value = null
+    }
+
     /** Permanently releases receivers, connection attempts and any live connection. */
     fun close() = command {
         closed = true

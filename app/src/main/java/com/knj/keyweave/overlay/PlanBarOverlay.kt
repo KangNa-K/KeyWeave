@@ -12,6 +12,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -229,15 +230,16 @@ internal fun PlanBarFace(
     val horizontal = settings.horizontal
     val collapsed = settings.collapsed || visible.isEmpty()
     Surface(Modifier.fillMaxSize(), shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainer.copy(alpha = settings.opacity),
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = .65f))) {
+        color = (if (collapsed) colors.primaryContainer else colors.surfaceContainer).copy(alpha = settings.opacity),
+        border = BorderStroke(1.dp, if (collapsed) colors.primary.copy(alpha = .45f) else colors.outlineVariant)) {
         if (collapsed) {
             Box(Modifier.fillMaxSize().then(drag)
                 .semantics { contentDescription = "展开方案栏" }
                 .clickable(role = Role.Button) { onCollapsed(false) },
                 contentAlignment = Alignment.Center) {
                 Text(active.name, style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontWeight = FontWeight.SemiBold, color = colors.onPrimaryContainer,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             return@Surface
         }
@@ -247,7 +249,10 @@ internal fun PlanBarFace(
         val buttons: @Composable () -> Unit = {
             visible.forEach { plan ->
                 val selected = active.id == plan.id
-                val background by animateColorAsState(if (selected) colors.primaryContainer else colors.primaryContainer.copy(alpha = 0f), tween(180))
+                val background by animateColorAsState(
+                    colors.primaryContainer.copy(alpha = if (selected) 1f else 0f), tween(120),
+                )
+                val shape = MaterialTheme.shapes.medium
                 val cell = if (horizontal) {
                     Modifier.fillMaxHeight().width(cellWidth)
                 } else {
@@ -268,7 +273,8 @@ internal fun PlanBarFace(
                     else -> cell.selectable(false, role = Role.Tab) { onSelect(plan.id) }
                 }
                 Box(control
-                    .padding(4.dp).clip(MaterialTheme.shapes.medium).background(background)
+                    .padding(4.dp).clip(shape).background(background)
+                    .border(1.dp, colors.primary.copy(alpha = background.alpha * .42f), shape)
                     .padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
                     Text(plan.name, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                         color = if (selected) colors.onPrimaryContainer else colors.onSurface,

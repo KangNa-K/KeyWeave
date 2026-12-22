@@ -26,6 +26,7 @@ import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.TriggerGesture
 import com.knj.keyweave.tourbox.TourBoxBleDiagnostics
 import com.knj.keyweave.tourbox.TourBoxControl
+import com.knj.keyweave.tourbox.TourBoxPress
 import com.knj.keyweave.tourbox.TourBoxControl.C1
 import com.knj.keyweave.tourbox.TourBoxControl.KNOB_CCW
 import com.knj.keyweave.tourbox.TourBoxControl.KNOB_CW
@@ -33,6 +34,7 @@ import com.knj.keyweave.tourbox.TourBoxControl.SCROLL_CLICK
 import com.knj.keyweave.tourbox.TourBoxControl.SHORT
 import com.knj.keyweave.tourbox.TourBoxControl.SIDE
 import com.knj.keyweave.tourbox.TourBoxControl.TOP
+import com.knj.keyweave.model.InputControl
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -75,6 +77,50 @@ class TourBoxWorkbenchTest {
         compose.onNodeWithText("添加按下动作").assertDoesNotExist()
         compose.onNodeWithText("添加双击动作").performScrollTo().assertIsDisplayed().performClick()
         assertEditRequests(listOf(EditRequest(SHORT, null, TriggerGesture.DOUBLE)))
+    }
+
+    @Test
+    fun physicalTourBoxPressOpensTheMatchingBindingDetail() {
+        compose.setContent {
+            var selected by remember { mutableStateOf<TourBoxControl?>(null) }
+            var prefix by remember { mutableStateOf<TourBoxControl?>(null) }
+            var press by remember { mutableStateOf<TourBoxPress?>(null) }
+
+            MaterialTheme {
+                TourBoxWorkbench(
+                    model = TourBoxDiagramModel.ELITE,
+                    rows = emptyList(),
+                    selected = selected,
+                    selectedPrefix = prefix,
+                    onSelection = { control, selectedPrefix ->
+                        selected = control
+                        prefix = selectedPrefix
+                    },
+                    ready = true,
+                    canConfigure = true,
+                    connected = true,
+                    pressedControls = emptySet(),
+                    physicalSelection = press,
+                    editing = false,
+                    onConnectDevice = {},
+                    onTuneWheel = null,
+                    onEditControl = { _, _, _ -> },
+                    onRule = {},
+                    onOverviewVisible = {},
+                )
+            }
+
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                press = TourBoxPress(
+                    deviceId = "tourbox-ble",
+                    control = InputControl.TourBox(TOP.code, TOP.rotary),
+                    prefix = null,
+                    sequence = 1,
+                )
+            }
+        }
+
+        assertDetail("Top 顶键")
     }
 
     @Test

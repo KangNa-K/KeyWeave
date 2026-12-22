@@ -2,7 +2,6 @@
 
 package com.knj.keyweave.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -32,37 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-@Composable
-internal fun HidCalibrationPanel(host: UiHost, state: UiState) {
-    val devices = state.devices.filter { it.connected && it.identity.transport == Transport.HID }
-        .map { it.identity }.distinctBy { it.id }
-    var selected by remember { mutableStateOf<DeviceIdentity?>(null) }
-    ManagementPanel {
-        SectionTitle("HID 诊断与校准")
-        if (devices.isEmpty()) SupportingText("请连接 USB 或蓝牙键盘、手柄或旋钮。")
-        devices.forEach { device ->
-            val settings = state.config.hidSettings[device.id] ?: HidSettings()
-            HorizontalDivider()
-            Row(
-                Modifier.fillMaxWidth().clickable { selected = device }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(device.name, style = MaterialTheme.typography.titleMedium)
-                    SupportingText("${settings.mode.title()} · 已校准 ${settings.bindings.size} 项")
-                }
-                Text("诊断与校准", color = MaterialTheme.colorScheme.primary)
-            }
-        }
-    }
-    selected?.let { device ->
-        key(device.id) {
-            HidDialog(host, state, device, devices.any { it.id == device.id }) { selected = null }
-        }
-    }
-}
-
-private fun HidMode.title() = when (this) {
+internal fun HidMode.title() = when (this) {
     HidMode.USB_BUTTONS -> "USB 直读"
     HidMode.AUTO -> "自动"
     HidMode.KEY_CODE -> "键码"

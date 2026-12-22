@@ -2,14 +2,16 @@ package com.knj.keyweave.ui
 
 import android.animation.ValueAnimator
 import android.view.KeyEvent
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.HidSettings
@@ -33,9 +35,9 @@ import org.junit.runners.Parameterized
 @OptIn(ExperimentalTestApi::class)
 @RunWith(Parameterized::class)
 class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val launchRequest = mutableStateOf(0)
+    private val launchRequest = mutableStateOf(1)
     private val pad get() = device.padDiagram
     private val diagramTag get() = pad?.let { "${it.key}Device" } ?: "tourBoxDiagramDevice"
     private val keyLabelTag get() = pad?.let { "${it.key}Label:5" } ?: "tourBoxLabel:${TOP.id}"
@@ -45,63 +47,70 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
     private val quickStartText = "快速开始 · 连接设备、检查授权并试按"
     private val backgroundText = "后台运行受限，系统可能停止映射。建议将电池用量设为「不受限制」。"
 
-    @Test fun overviewReentryAnimatesExistingDeviceAtItsSettledBounds() = withWorkspace {
-        val originalBounds = deviceBounds()
-        repeat(2) { assertReturnAnimatesExistingDevice(originalBounds) }
+    @Test fun coldStartAssemblesDeviceInPlaceOnlyOnce() = withWorkspace(pauseAtLaunch = true) {
+        assertColdStartAnimatesExistingDevice()
+        repeat(2) { assertDeviceReturnSkipsIntro() }
     }
 
-    @Test fun selectedKeyReentryKeepsPadDetailAndAnimatesInPlace() = withWorkspace {
-        compose.onNodeWithTag(keyLabelTag).performClick()
-        compose.onNodeWithContentDescription(overviewBackDescription).assertIsDisplayed()
-        val selectedBounds = if (pad != null) deviceBounds() else null
-        assertReturnAnimatesExistingDevice(selectedBounds) {
-            if (pad != null) {
-                realKey().assertIsSelected()
-                compose.onNodeWithContentDescription(overviewBackDescription, useUnmergedTree = true).assertIsDisplayed()
-                compose.onNodeWithTag("bindingDetailPane", useUnmergedTree = true).assertIsDisplayed()
-            } else {
-                // TourBox intentionally resets selection on each foreground launch.
-                realKey().assertIsNotSelected()
-                compose.onNodeWithContentDescription(overviewBackDescription, useUnmergedTree = true).assertDoesNotExist()
-            }
+    @Test fun restoredWorkspaceIgnoresLateLaunchRequest() {
+        launchRequest.value = 0
+        withWorkspace(pauseAtLaunch = true) {
+            compose.onAllNodes(introMatcher, useUnmergedTree = true).assertCountEquals(0)
+            assertDeviceReturnSkipsIntro()
         }
     }
 
-    @Test fun quickStartHintKeepsLayoutSpaceThroughoutReentry() = withWorkspace(
+    @Test fun selectedKeyReentryKeepsSelectionAndDetailWithoutIntro() = withWorkspace {
+        compose.onNodeWithTag(keyLabelTag).performClick()
+        realKey().assertIsSelected()
+        compose.onNodeWithContentDescription(overviewBackDescription).assertIsDisplayed()
+        assertDeviceReturnSkipsIntro {
+            realKey().assertIsSelected()
+            compose.onNodeWithContentDescription(overviewBackDescription).assertIsDisplayed()
+            compose.onNodeWithTag("bindingDetailPane", useUnmergedTree = true).assertIsDisplayed()
+        }
+    }
+
+    @Test fun quickStartHintKeepsLayoutSpaceThroughoutColdStart() = withWorkspace(
         accessibility = AccessibilityStatus.OFF,
+        pauseAtLaunch = true,
     ) {
         val hint = compose.onNodeWithText(quickStartText, useUnmergedTree = true)
-        val hintBounds = hint.assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertReturnAnimatesExistingDevice(deviceBounds()) {
+        val hintBounds = hint.getUnclippedBoundsInRoot()
+        assertColdStartAnimatesExistingDevice {
             assertBoundsEqual("Quick-start placeholder", hintBounds, hint.getUnclippedBoundsInRoot())
         }
         hint.assertIsDisplayed()
     }
 
-    @Test fun backgroundRestrictionHintKeepsLayoutSpaceThroughoutReentry() = withWorkspace(
+    @Test fun backgroundRestrictionHintKeepsLayoutSpaceThroughoutColdStart() = withWorkspace(
         backgroundRestricted = true,
+        pauseAtLaunch = true,
     ) {
         val hint = compose.onNodeWithText(backgroundText, useUnmergedTree = true)
-        val hintBounds = hint.assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertReturnAnimatesExistingDevice(deviceBounds()) {
+        val hintBounds = hint.getUnclippedBoundsInRoot()
+        assertColdStartAnimatesExistingDevice {
             assertBoundsEqual("Battery hint placeholder", hintBounds, hint.getUnclippedBoundsInRoot())
         }
         hint.assertIsDisplayed()
         compose.onNodeWithText("电池设置").assertIsDisplayed()
     }
 
-    @Test fun bothHintsKeepLayoutSpaceThroughoutReentry() = withWorkspace(
+    @Test fun bothHintsKeepLayoutSpaceThroughoutColdStart() = withWorkspace(
         accessibility = AccessibilityStatus.OFF,
         backgroundRestricted = true,
+        pauseAtLaunch = true,
     ) {
         val quickStart = compose.onNodeWithText(quickStartText, useUnmergedTree = true)
         val battery = compose.onNodeWithText(backgroundText, useUnmergedTree = true)
-        val quickStartBounds = quickStart.assertIsDisplayed().getUnclippedBoundsInRoot()
-        val batteryBounds = battery.assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertReturnAnimatesExistingDevice(deviceBounds()) {
+        val quickStartBounds = quickStart.getUnclippedBoundsInRoot()
+        val batteryBounds = battery.getUnclippedBoundsInRoot()
+        assertColdStartAnimatesExistingDevice {
             assertBoundsEqual("Quick-start placeholder", quickStartBounds, quickStart.getUnclippedBoundsInRoot())
             assertBoundsEqual("Battery hint placeholder", batteryBounds, battery.getUnclippedBoundsInRoot())
         }
+        quickStart.assertIsDisplayed()
+        battery.assertIsDisplayed()
     }
 
     @Test fun heatWorkbenchReentryPreservesHeatAndSkipsIntro() = withWorkspace {
@@ -122,14 +131,24 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
         compose.onNodeWithContentDescription("隐藏使用热力").performClick()
         heat.assertDoesNotExist()
         compose.onAllNodes(introMatcher, useUnmergedTree = true).assertCountEquals(0)
-        assertReturnAnimatesExistingDevice(deviceBounds())
+        assertDeviceReturnSkipsIntro()
+    }
+
+    @Test fun backClosesDrawerBeforeSelectedKeyDetail() = withWorkspace {
+        compose.onNodeWithTag(keyLabelTag).performClick()
+        val detail = compose.onNodeWithContentDescription("按下 · 添加绑定")
+        detail.assertIsDisplayed()
+        compose.onNodeWithContentDescription("打开导航").performClick()
+        compose.onNodeWithText("键织").assertIsDisplayed()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("键织").assertDoesNotExist()
+        detail.assertIsDisplayed()
     }
 
     @Test fun deviceInspectionReentryPreservesPageAndSkipsIntro() = withWorkspace {
-        val selectedName = if (pad == null) TourBoxDiagramModel.ELITE_PLUS.title else device.name
-        compose.onNode(hasText(selectedName) and hasStateDescription("设备已连接")).performClick()
-        compose.onNodeWithText("设备检查与试按").performClick()
-        val heading = compose.onNodeWithText("设备检查")
+        compose.onNodeWithContentDescription("打开导航").performClick()
+        compose.onNodeWithText("设备与连接").performScrollTo().performClick()
+        val heading = compose.onNodeWithText("设备与连接")
         val headingBounds = heading.assertIsDisplayed().getUnclippedBoundsInRoot()
         assertReturnSkipsIntro {
             heading.assertIsDisplayed()
@@ -140,26 +159,31 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
     @Test fun bindingEditorReentryPreservesDraftAndSkipsIntro() = withWorkspace {
         compose.onNodeWithTag(keyLabelTag).performClick()
         compose.onNodeWithContentDescription("按下 · 添加绑定").performClick()
+        val enabled = compose.onNode(hasText("启用映射") or hasContentDescription("启用映射"))
+        enabled.assertIsOn().performClick().assertIsOff()
         val heading = compose.onNodeWithText("新增绑定")
         val headingBounds = heading.assertIsDisplayed().getUnclippedBoundsInRoot()
         val headingId = heading.fetchSemanticsNode().id
-        val dialogCount = compose.onAllNodes(isDialog(), useUnmergedTree = true).fetchSemanticsNodes().size
-        assertReturnSkipsIntro(dialogCount) {
+        compose.onNode(isDialog()).assertDoesNotExist()
+        assertTrue("Editor must sit beside the diagram", headingBounds.left > deviceBounds().right)
+        assertReturnSkipsIntro {
+            enabled.assertIsOff()
             heading.assertIsDisplayed()
             assertEquals("Preserve the open binding editor", headingId, heading.fetchSemanticsNode().id)
             assertBoundsEqual("Binding editor", headingBounds, heading.getUnclippedBoundsInRoot())
         }
     }
 
-    @Test fun settingsDialogReentryPreservesTheExistingDialogAndSkipsIntro() = withWorkspace {
-        compose.onNode(hasText("设置与更新") or hasContentDescription("设置与更新")).performClick()
-        val dialog = compose.onNode(isDialog(), useUnmergedTree = true)
-        val dialogId = dialog.assertIsDisplayed().fetchSemanticsNode().id
-        val dialogBounds = dialog.getUnclippedBoundsInRoot()
-        assertReturnSkipsIntro(dialogCount = 1) {
-            dialog.assertIsDisplayed()
-            assertEquals("Preserve the open settings dialog", dialogId, dialog.fetchSemanticsNode().id)
-            assertBoundsEqual("Settings dialog", dialogBounds, dialog.getUnclippedBoundsInRoot())
+    @Test fun settingsReentryPreservesPageAndSkipsIntro() = withWorkspace {
+        compose.onNodeWithContentDescription("打开导航").performClick()
+        compose.onNodeWithText("设置与更新").performScrollTo().performClick()
+        val settings = compose.onNodeWithTag("workspaceSettings")
+        val pageId = settings.assertIsDisplayed().fetchSemanticsNode().id
+        val pageBounds = settings.getUnclippedBoundsInRoot()
+        assertReturnSkipsIntro {
+            settings.assertIsDisplayed()
+            assertEquals("Preserve the open settings page", pageId, settings.fetchSemanticsNode().id)
+            assertBoundsEqual("Settings page", pageBounds, settings.getUnclippedBoundsInRoot())
         }
     }
 
@@ -178,27 +202,12 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
         realDevice().assertIsDisplayed()
     }
 
-    private fun foregroundReturn() {
-        // Keep the same MapperApp composition, host and selection when Android resumes it.
-        compose.runOnIdle { launchRequest.value++ }
-        // Commit the layout after the foreground TourBox selection reset.
-        compose.mainClock.advanceTimeByFrame()
-        compose.mainClock.advanceTimeByFrame()
-        compose.waitForIdle()
-    }
-
-    private fun assertReturnAnimatesExistingDevice(
-        expectedBounds: DpRect?,
-        checkPage: () -> Unit = {},
-    ) {
-        compose.mainClock.autoAdvance = false
+    private fun assertColdStartAnimatesExistingDevice(checkPage: () -> Unit = {}) {
         try {
-            foregroundReturn()
             compose.onAllNodes(isDialog(), useUnmergedTree = true).assertCountEquals(0)
             compose.onAllNodes(introMatcher, useUnmergedTree = true).assertCountEquals(1)
             assertSingleDevice()
-            val targetBounds = expectedBounds ?: deviceBounds()
-            assertBoundsEqual("First intro frame", targetBounds, deviceBounds())
+            val targetBounds = deviceBounds()
             val animatedNodeId = realDevice().fetchSemanticsNode().id
             val animatedImage = realDevice().captureToImage().asAndroidBitmap()
             checkPage()
@@ -231,11 +240,31 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
         }
     }
 
+    private fun assertDeviceReturnSkipsIntro(checkPage: () -> Unit = {}) {
+        val bounds = deviceBounds()
+        val nodeId = realDevice().fetchSemanticsNode().id
+        assertReturnSkipsIntro {
+            assertSingleDevice()
+            assertBoundsEqual("Device on return", bounds, deviceBounds())
+            assertEquals("Keep the same device on return", nodeId, realDevice().fetchSemanticsNode().id)
+            checkPage()
+        }
+    }
+
     private fun assertReturnSkipsIntro(dialogCount: Int = 0, checkPage: () -> Unit) {
         compose.mainClock.autoAdvance = false
         try {
-            foregroundReturn()
-            for (elapsed in listOf(0L, 200L, DEVICE_INTRO_MS.toLong() + 160L)) {
+            val scenario = compose.activityRule.scenario
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            compose.onAllNodes(introMatcher, useUnmergedTree = true).assertCountEquals(0)
+            checkPage()
+
+            // Even a legacy caller sending another request must not replay the intro.
+            compose.runOnIdle { launchRequest.value++ }
+            for (elapsed in listOf(16L, 200L, DEVICE_INTRO_MS.toLong() + 160L)) {
                 compose.mainClock.advanceTimeBy(elapsed)
                 compose.waitForIdle()
                 compose.onAllNodes(introMatcher, useUnmergedTree = true).assertCountEquals(0)
@@ -257,6 +286,7 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
     private fun withWorkspace(
         accessibility: AccessibilityStatus = AccessibilityStatus.CONNECTED,
         backgroundRestricted: Boolean = false,
+        pauseAtLaunch: Boolean = false,
         check: () -> Unit,
     ) {
         assertTrue("Launch-intro tests require enabled Android system animations", ValueAnimator.areAnimatorsEnabled())
@@ -292,6 +322,7 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
             workspace.edit().putString("recent_device", encodeRecentDevice(device)).remove("removed_device_ids").commit()
             if (rotationKey != null) diagrams.edit().putInt(rotationKey, PadRotation.Normal.ordinal).commit()
             if (pad == null) models.edit().putString(device.id, TourBoxDiagramModel.ELITE_PLUS.name).commit()
+            compose.mainClock.autoAdvance = !pauseAtLaunch
             compose.setContent {
                 DeviceConfigurationOverride(
                     DeviceConfigurationOverride.ForcedSize(DpSize(1280.dp, 800.dp)) then
@@ -300,6 +331,11 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
                 ) {
                     MapperApp(host, tourBoxLaunchRequest = launchRequest.value)
                 }
+            }
+            if (pauseAtLaunch) {
+                // Resolve the startup device and lay out its diagram before the intro can settle.
+                compose.mainClock.advanceTimeByFrame()
+                compose.mainClock.advanceTimeByFrame()
             }
             compose.waitForIdle()
             assertSingleDevice()

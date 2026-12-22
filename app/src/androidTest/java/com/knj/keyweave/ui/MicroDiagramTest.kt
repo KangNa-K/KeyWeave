@@ -184,6 +184,10 @@ class MicroDiagramTest {
             }
             compose.onNodeWithText("留在此处").performClick()
             assertRightPane("新增绑定")
+            compose.onNodeWithContentDescription("打开导航").performClick()
+            compose.onNodeWithText("设置与更新").performScrollTo().performClick()
+            compose.onNodeWithText("留在此处").performClick()
+            assertRightPane("新增绑定")
             compose.onNodeWithTag("microLabel:6").performClick()
             compose.onNodeWithText("留在此处").performClick()
             compose.onNodeWithTag("microLabel:5").assertIsSelected()

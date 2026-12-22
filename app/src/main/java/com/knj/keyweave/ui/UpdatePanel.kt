@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
@@ -25,22 +24,6 @@ import androidx.compose.ui.unit.dp
 import com.knj.keyweave.BuildConfig
 import com.knj.keyweave.update.AppUpdateController
 import com.knj.keyweave.update.AppUpdateState
-
-@Composable
-internal fun SettingsHeader() {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val wide = maxWidth >= 700.dp && maxWidth.value / LocalDensity.current.fontScale >= 640f
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = if (wide) 24.dp else 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("设置与更新", Modifier.weight(1f),
-                style = if (wide) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
-            if (wide) SupportingText("KeyWeave ${BuildConfig.VERSION_NAME}")
-        }
-    }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

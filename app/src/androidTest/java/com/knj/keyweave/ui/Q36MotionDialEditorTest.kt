@@ -91,7 +91,7 @@ class Q36MotionDialEditorTest {
 
         compose.onNodeWithText("编辑绑定").assertIsDisplayed()
         compose.onNodeWithContentDescription("触发设置").assertDoesNotExist()
-        compose.onNodeWithText("添加组合前缀").assertDoesNotExist()
+        compose.onNodeWithText("添加组合前缀").assertIsDisplayed().performClick()
         compose.onNodeWithText("重新录入").performClick()
         compose.onNodeWithText("倾斜方向").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("上下").performClick()
@@ -101,7 +101,7 @@ class Q36MotionDialEditorTest {
         compose.onNodeWithText("取消").assertIsDisplayed().performClick()
         compose.onNodeWithText("保存").assertIsDisplayed().assertIsEnabled().performClick()
         compose.runOnIdle {
-            assertEquals(listOf(false), learned)
+            assertEquals(listOf(true, false), learned)
             assertEquals(Q36MotionAxis.VERTICAL, draft.value.axis)
             assertEquals(1, saved)
             assertEquals(1, deleted)

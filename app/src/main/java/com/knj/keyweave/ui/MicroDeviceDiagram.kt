@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -248,6 +249,7 @@ internal fun PadDeviceDiagram(
                 val touching = source.collectIsPressedAsState().value
                 val focused = source.collectIsFocusedAsState().value
                 val active = touching || key.id in pressed
+                val pressScale = diagramPressScale(active && !heatMode)
                 val chosen = selected == key.id
                 val bound = key.id in mapped
                 val heat = heatLevels[key.id] ?: 0f
@@ -260,7 +262,10 @@ internal fun PadDeviceDiagram(
                         .semantics {
                             contentDescription = diagram.displayKey(key.id, rotation).label
                             this.selected = chosen
-                            stateDescription = if (bound) "已映射" else "未映射"
+                            when {
+                                active && !heatMode -> stateDescription = "按下"
+                                !heatMode -> stateDescription = if (bound) "已映射" else "未映射"
+                            }
                         }
                         .clickable(source, indication = null, enabled = enabled, role = Role.Button) { onSelect(key.id) },
                 ) {
@@ -284,7 +289,11 @@ internal fun PadDeviceDiagram(
                         accent -> scheme.primary
                         else -> colors.ink
                     }
-                    scale(unit.toPx(), pivot = Offset.Zero) {
+                    val unitPx = unit.toPx()
+                    withTransform({
+                        scale(pressScale.value, pressScale.value)
+                        scale(unitPx, unitPx, Offset.Zero)
+                    }) {
                         translate(-hit.left, -hit.top) {
                             if (key.id in 9..12) {
                                 drawShoulder(diagram, key, fill, border, showShoulderLabels, rotation)

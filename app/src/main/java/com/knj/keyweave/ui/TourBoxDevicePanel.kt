@@ -70,7 +70,6 @@ internal fun TourBoxDiagramPanel(
     hasProfile: Boolean,
     onConfigure: (TourBoxControl) -> Unit,
     floatingDiagramButton: @Composable () -> Unit = {},
-    devicePicker: @Composable () -> Unit = {},
 ) {
     var selected by rememberSaveable(device?.id, model) { mutableStateOf<TourBoxControl?>(null) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -81,7 +80,6 @@ internal fun TourBoxDiagramPanel(
         ManagementPanel(panel) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("按键图", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                devicePicker()
                 FilledTonalButton(onClick = onModelPicker, enabled = ready) { Text(model.title) }
             }
             val imageArea = if (bounded) Modifier.weight(1f) else Modifier

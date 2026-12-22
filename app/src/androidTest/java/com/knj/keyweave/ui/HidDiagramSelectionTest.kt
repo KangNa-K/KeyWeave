@@ -58,15 +58,17 @@ class HidDiagramSelectionTest {
             hasText(device.name) and hasStateDescription("设备已连接"),
         )
         fun openDevices() {
-            selectedDevice(x).performClick()
-            compose.onNodeWithText("设备检查与试按").performClick()
+            compose.onNodeWithContentDescription("打开导航").performClick()
+            compose.onNodeWithText("设备与连接").performScrollTo().performClick()
+        }
+        fun showDeviceChoices() {
+            if (compose.onAllNodesWithTag("inspectionDevicePicker").fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithTag("inspectionDevicePicker").performScrollTo().performClick()
+            }
         }
         fun openDiagramPicker(label: String) {
             val picker = hasText(label) and hasAnyAncestor(hasTestTag("inspectionDiagramPicker"))
-            if (!compose.onNode(picker).isDisplayed()) {
-                compose.onNode(hasScrollToIndexAction()).performScrollToNode(picker)
-            }
-            compose.onNode(picker).performClick()
+            compose.onNode(picker).performScrollTo().assertIsDisplayed().performClick()
         }
         try {
             prefs.edit().remove("removed_device_ids").putString("recent_device", encodeRecentDevice(x)).apply()
@@ -75,7 +77,19 @@ class HidDiagramSelectionTest {
             selectedDevice(x).assertIsDisplayed()
             compose.onNodeWithTag("q36ProDevice").assertDoesNotExist()
             openDevices()
-            // The connected X-mode card precedes saved K/V-mode cards in the lazy list.
+            showDeviceChoices()
+            compose.onNodeWithTag("inspectionDevice/${x.id}").assertIsSelected()
+            compose.onNodeWithText("已连接 · 1").assertExists()
+            compose.onNodeWithText("历史设备 · 2").assertExists()
+            compose.onNodeWithTag("inspectionDevice/${k.id}").performScrollTo().performClick()
+            compose.onNodeWithText("已离线").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("诊断与校准").assertDoesNotExist()
+            showDeviceChoices()
+            compose.onNodeWithTag("inspectionDevice/${x.id}").performScrollTo().performClick()
+            compose.onNodeWithText("系统已识别").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("诊断与校准").performScrollTo().assertIsDisplayed().performClick()
+            compose.onNodeWithText("校准").assertIsDisplayed()
+            compose.onNodeWithText("取消").performClick()
             openDiagramPicker("设备图 · 自动识别")
             compose.onNodeWithText("Q36 Pro").performClick()
             selectedDevice(x).assertIsDisplayed()

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -29,6 +30,14 @@ import com.knj.keyweave.model.CustomControlKind
 import com.knj.keyweave.model.CustomDeviceControl
 import com.knj.keyweave.model.CustomDeviceMotion
 import com.knj.keyweave.model.CustomDeviceTemplate
+import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.HidSettings
+import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.OutputAction
+import com.knj.keyweave.model.Rule as MappingRule
+import com.knj.keyweave.model.SystemAction
+import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.Trigger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -58,6 +67,7 @@ class CustomBindingDiagramTest(private val width: Int, private val fontScale: Fl
                 y = .02f + (index / 4) * .32f,
                 width = .22f,
                 height = .28f,
+                press = if (index % 2 == 0) null else InputControl.Key(29 + index),
             )
         },
     ).let { original ->
@@ -84,14 +94,62 @@ class CustomBindingDiagramTest(private val width: Int, private val fontScale: Fl
         }
         compose.onNodeWithContentDescription("搜索映射").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        assertResponsiveLayout("${template.controls.first().label} · 按压，未绑定")
+        fun description(control: CustomDeviceControl): String {
+            val status = if (control.press == null) "待录入" else "未绑定"
+            return "${control.label} · 按压，$status"
+        }
+        assertResponsiveLayout(description(template.controls.first()))
         template.controls.forEach { control ->
-            val label = compose.onNodeWithContentDescription("${control.label} · 按压，未绑定")
+            val label = compose.onNodeWithContentDescription(description(control))
             label.performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(60.dp * fontScale - 4.dp)
                 .performTouchInput { click(center) }
             compose.runOnIdle { assertEquals(control.id to CustomSignalSlot.PRESS, selections.last()) }
         }
         assertEquals(template.controls.size, selections.size)
+    }
+
+    @Test
+    fun normalDiagramTracksSelectedAndPressedSlotsAndResolvesScanCodes() {
+        val device = DeviceIdentity("pad", "8BitDo Micro gamepad", Transport.HID, 0x2dc8, 0x9020)
+        val negative = InputControl.Key(32)
+        val knob = template.controls.first().copy(
+            kind = CustomControlKind.KNOB, label = "旋钮",
+            press = InputControl.Key(30), positive = InputControl.Key(96, 304), negative = negative,
+        )
+        val resolved = requireNotNull(HidSettings().resolve(InputControl.Key(0, 304)))
+        val rule = MappingRule("back", device.id, Trigger(resolved), action = OutputAction.System(SystemAction.BACK))
+        val entries = listOf(RuleRow(rule)).mappingOverviewEntries()
+        val knobTemplate = template.copy(controls = listOf(knob), boundDeviceIds = listOf(device.id))
+        val input = mutableStateOf<UiHidSignal?>(null)
+        val selected = mutableStateOf(CustomSignalSlot.PRESS)
+        compose.setContent {
+            DeviceConfigurationOverride(configuration) {
+                KeyWeaveManagementTheme {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        CustomBindingDiagram(
+                            template = knobTemplate, device = device, entries = entries,
+                            motion = motion, recentInput = input.value, enabled = true,
+                            onCustomControl = { _, slot -> selected.value = slot },
+                            selectedControlId = knob.id, selectedSlot = selected.value,
+                        )
+                    }
+                }
+            }
+        }
+        val press = compose.onNodeWithContentDescription("旋钮 · 按压，未绑定")
+        val clockwise = compose.onNodeWithContentDescription("旋钮 · 顺时针，返回")
+        val counterclockwise = compose.onNodeWithContentDescription("旋钮 · 逆时针，未绑定")
+        press.assertIsSelected()
+        clockwise.assertIsNotSelected().performScrollTo().performTouchInput { click(center) }
+        clockwise.assertIsSelected()
+        press.assertIsNotSelected()
+        compose.runOnIdle { input.value = UiHidSignal(device.id, negative, down = true, repeat = false, sequence = 1) }
+        counterclockwise.assertIsSelected()
+        clockwise.assertIsSelected()
+        compose.runOnIdle { input.value = UiHidSignal(device.id, negative, down = false, repeat = false, sequence = 2) }
+        compose.mainClock.advanceTimeBy(200)
+        counterclockwise.assertIsNotSelected()
+        clockwise.assertIsSelected()
     }
 
     @Test

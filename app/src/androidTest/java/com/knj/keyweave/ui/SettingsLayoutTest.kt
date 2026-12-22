@@ -5,11 +5,12 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -27,6 +28,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.MappingPlan
+import com.knj.keyweave.model.PendingRule
 import com.knj.keyweave.model.PlanBarSettings
 import com.knj.keyweave.model.Profile
 import com.knj.keyweave.model.Transport
@@ -53,73 +55,111 @@ class SettingsLayoutTest(
 
     private val device = DeviceIdentity("settings-layout-hid", "设置回归键盘", Transport.HID)
     private val plans = listOf(MappingPlan("paint", "回归绘画"), MappingPlan("sketch", "回归草图"))
-    private val tabs = listOf("常规", "操作", "配置", "诊断")
-    private val inSettings = hasAnyAncestor(isDialog() or hasTestTag("settingsTestSurface"))
+    private val tabs = listOf("服务与权限", "操作与反馈", "悬浮界面", "配置与数据", "诊断与更新")
+    private val inSettings = hasAnyAncestor(hasTestTag("workspaceSettings"))
     private var savedPlanBar: PlanBarSettings? = null
 
     @Test
-    fun toolbarEntryOpensAllFourTabsAndDoneClosesTheDialog() = withHost { host ->
+    fun drawerOpensSettingsAndReturnsToWorkspaceWithoutDuplicateShortcuts() = withHost { host ->
         compose.setContent {
             DeviceConfigurationOverride(configuration()) {
-                // MapperApp installs KeyWeaveManagementTheme itself.
                 MapperApp(host, tourBoxLaunchRequest = 0)
             }
         }
-        compose.onAllNodes(isDialog()).assertCountEquals(0)
-        val entry = compose.onNode(
-            (hasText("设置与更新") or hasContentDescription("设置与更新")) and hasClickAction(),
-        )
-        entry.assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
-        compose.onAllNodes(isDialog()).assertCountEquals(1)
+        val settings = compose.onNodeWithTag("workspaceSettings")
+        settings.assertDoesNotExist()
+        val navigation = compose.onNodeWithContentDescription("打开导航")
+        val buttonBounds = navigation.getUnclippedBoundsInRoot()
+        navigation.assertIsDisplayed().performClick()
+        val title = compose.onNodeWithText("键织").assertIsDisplayed()
+        compose.onNodeWithContentDescription("关闭导航").assertDoesNotExist()
+        val titleBounds = title.getUnclippedBoundsInRoot()
+        compose.onNodeWithText("设置与更新").performScrollTo()
+        assertBoundsEqual("Drawer title after scroll", titleBounds, title.getUnclippedBoundsInRoot())
+        title.performTouchInput { swipeLeft() }
+        title.assertDoesNotExist()
+        navigation.assertIsDisplayed().performClick()
+        compose.onNodeWithText("设置与更新").performScrollTo().assertIsDisplayed().performClick()
+        settings.assertIsDisplayed()
+        assertBoundsEqual("Settings navigation", buttonBounds, navigation.getUnclippedBoundsInRoot())
         text("设置与更新").assertIsDisplayed()
-        assertTabs("常规")
+        assertTabs("服务与权限")
+        text("映射服务").assertIsDisplayed()
+        text("快捷入口").assertDoesNotExist()
+        button("方案管理与分享").assertDoesNotExist()
+        button("使用统计").assertDoesNotExist()
+        button("版本与更新").assertDoesNotExist()
+        selectTab("诊断与更新")
         text("软件更新").assertIsDisplayed()
-        button("检查更新").assertIsDisplayed().assertIsEnabled()
-        text("服务与权限").performScrollTo().assertIsDisplayed()
+        button("检查更新").performScrollTo().assertIsDisplayed().assertIsEnabled()
 
-        selectTab("操作")
-        for (label in listOf("按压识别", "TourBox 滚轮震动", "操作提示与使用统计", "方案栏")) {
+        selectTab("操作与反馈")
+        for (label in listOf("按压识别", "TourBox 滚轮震动", "操作提示")) {
             text(label).performScrollTo().assertIsDisplayed()
         }
-        selectTab("配置")
-        text("配置组").assertIsDisplayed()
+        selectTab("悬浮界面")
+        text("方案栏").performScrollTo().assertIsDisplayed()
+        text("悬浮设备图").performScrollTo().assertIsDisplayed()
+        selectTab("配置与数据")
+        button("新建配置组").assertDoesNotExist()
+        button("打开使用统计").assertDoesNotExist()
+        button("方案管理与分享").assertDoesNotExist()
         text("备份与数据").performScrollTo().assertIsDisplayed()
-        selectTab("诊断")
-        // These sections are available immediately, without expanding a secondary panel.
-        text("HID 诊断与校准").assertIsDisplayed()
+        text("记录本地使用统计").performScrollTo().assertIsDisplayed()
+        selectTab("诊断与更新")
+        text("HID 诊断与校准").assertDoesNotExist()
+        button("诊断与校准").assertDoesNotExist()
         text("兼容性矩阵").performScrollTo().assertIsDisplayed()
         text("最近一次输入").performScrollTo().assertIsDisplayed()
-        capture(compose.onNode(isDialog()), "actual-dialog")
-
-        button("完成").assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
-        compose.onAllNodes(isDialog()).assertCountEquals(0)
-        entry.assertIsDisplayed().assertIsEnabled()
+        capture(settings, "workspace")
+        button("完成").assertDoesNotExist()
+        navigation.performClick()
+        compose.onNodeWithText("映射工作台").performScrollTo().performClick()
+        settings.assertDoesNotExist()
+        navigation.assertIsDisplayed().assertIsEnabled()
     }
 
     @Test
-    fun constrainedContentScrollsWhileTitleTabsAndDoneStayFixed() = withHost { host ->
+    fun clearUsageNeedsExplicitConfirmation() = withHost { host ->
+        var clearCount = 0
+        showConstrainedSettings(host) { clearCount++ }
+        selectTab("配置与数据")
+        button("清空统计").performScrollTo().performClick()
+        compose.onNodeWithText("清空使用统计？").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("确认清空").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, clearCount) }
+
+        button("清空统计").performScrollTo().performClick()
+        compose.onNodeWithText("确认清空").performClick()
+        compose.onNodeWithText("清空使用统计？").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, clearCount) }
+    }
+
+    @Test
+    fun constrainedContentScrollsWhileTitleAndTabsStayFixed() = withHost { host ->
         showConstrainedSettings(host)
-        selectTab("操作")
+        selectTab("操作与反馈")
         val viewport = compose.onNodeWithTag("settingsTestViewport").getUnclippedBoundsInRoot()
-        val surface = compose.onNodeWithTag("settingsTestSurface").getUnclippedBoundsInRoot()
+        val surface = compose.onNodeWithTag("workspaceSettings").getUnclippedBoundsInRoot()
         assertEquals(viewportWidth.toFloat(), (viewport.right - viewport.left).value, 1f)
         assertEquals(viewportHeight.toFloat(), (viewport.bottom - viewport.top).value, 1f)
-        assertEquals(minOf(1200f, viewportWidth - 24f), (surface.right - surface.left).value, 1f)
-        assertEquals(minOf(720f, viewportHeight - 24f), (surface.bottom - surface.top).value, 1f)
+        assertEquals(viewportWidth - 24f, (surface.right - surface.left).value, 1f)
+        assertEquals(viewportHeight - 24f, (surface.bottom - surface.top).value, 1f)
         assertTrue("Leave at least 12 dp around the settings surface",
             surface.left >= viewport.left + 11.dp && surface.top >= viewport.top + 11.dp &&
                 surface.right <= viewport.right - 11.dp && surface.bottom <= viewport.bottom - 11.dp)
-        val fixed = listOf(text("设置与更新")) + tabs.map(::tab) + button("完成")
+        val fixed = listOf(text("设置与更新")) + tabs.map(::tab)
         val originalBounds = fixed.map { node ->
             node.assertIsDisplayed().assert(hasAnyAncestor(hasScrollAction()).not())
             node.getUnclippedBoundsInRoot()
         }
         assertTrue("Long operation content must overflow", scrollMaximum() > 0f)
-        capture(compose.onNodeWithTag("settingsTestSurface"), "operation-top")
+        capture(compose.onNodeWithTag("workspaceSettings"), "operation-top")
 
         content().performTouchInput { swipeUp() }
         assertTrue("A touch swipe must scroll the content", scrollPosition() > 0f)
-        text("方案栏").performScrollTo().assertIsDisplayed()
+        text("操作提示").performScrollTo().assertIsDisplayed()
         for ((index, node) in fixed.withIndex()) {
             val bounds = node.assertIsDisplayed().getUnclippedBoundsInRoot()
             assertBoundsEqual("Fixed settings element $index", originalBounds[index], bounds)
@@ -129,21 +169,26 @@ class SettingsLayoutTest(
         }
         val scrollBounds = content().getUnclippedBoundsInRoot()
         assertTrue("Tabs stay above the scroll viewport", originalBounds[1].bottom <= scrollBounds.top)
-        assertTrue("Done stays below the scroll viewport", scrollBounds.bottom <= originalBounds.last().top)
-        capture(compose.onNodeWithTag("settingsTestSurface"), "operation-scrolled")
-        selectTab("配置")
-        selectTab("诊断")
-        selectTab("常规")
+        assertTrue("Content reaches the bottom of the settings surface", scrollBounds.bottom >= surface.bottom - 1.dp)
+        capture(compose.onNodeWithTag("workspaceSettings"), "operation-scrolled")
+        selectTab("配置与数据")
+        selectTab("诊断与更新")
+        selectTab("服务与权限")
     }
 
     @Test
     fun eachTabRestoresItsOwnScrollAndDiagnosticDisclosure() = withHost(longContent = true) { host ->
-        showConstrainedSettings(host)
+        val manyPlans = List(12) { MappingPlan("plan-$it", "回归方案 $it") }
+        showConstrainedSettings(host, planBarPlans = { manyPlans })
         val positions = mutableMapOf<String, Float>()
         for (label in tabs) {
             selectTab(label)
             assertEquals("$label starts with independent scroll", 0f, scrollPosition(), 1f)
-            if (label == "诊断") {
+            if (label == "悬浮界面") {
+                text("方案栏").performClick()
+                text("显示悬浮方案栏").assertExists()
+            }
+            if (label == "诊断与更新") {
                 button("与 CSPDeck 并装").performScrollTo().performClick()
                 button("收起并装说明").assertExists()
             }
@@ -165,7 +210,7 @@ class SettingsLayoutTest(
     @Test
     fun unsavedPlanBarOrderAndExpansionSurviveTabChanges() = withHost { host ->
         showConstrainedSettings(host)
-        selectTab("操作")
+        selectTab("悬浮界面")
         val panel = text("方案栏").performScrollTo().assertIsDisplayed()
         panel.performClick()
         text(plans[0].name).performScrollTo().assertIsDisplayed()
@@ -178,7 +223,7 @@ class SettingsLayoutTest(
             compose.runOnIdle { assertNull("Reordering alone must leave a draft", savedPlanBar) }
         }
         assertDraftOrder()
-        for (label in listOf("常规", "配置", "诊断", "操作")) selectTab(label)
+        for (label in listOf("服务与权限", "操作与反馈", "配置与数据", "诊断与更新", "悬浮界面")) selectTab(label)
         // The panel must still be expanded, and its unsaved order must still be rendered.
         text(plans[1].name).assertExists().performScrollTo().assertIsDisplayed()
         assertDraftOrder()
@@ -190,50 +235,71 @@ class SettingsLayoutTest(
         }
     }
 
+    @Test
+    fun restoredPlanBarDraftReconcilesDeletedAndAddedPlans() = withHost { host ->
+        val removed = MappingPlan("removed", "待删除方案")
+        val added = MappingPlan("added", "新增方案")
+        val currentPlans = mutableStateOf(plans + removed)
+        showConstrainedSettings(host, planBarPlans = { currentPlans.value })
+        selectTab("悬浮界面")
+        text("方案栏").performScrollTo().performClick()
+        for (action in listOf("下移${plans[0].name}", "隐藏${plans[1].name}", "隐藏${removed.name}")) {
+            compose.onNode(hasContentDescription(action) and inSettings).performScrollTo().performClick()
+        }
+        selectTab("服务与权限")
+        compose.runOnIdle { currentPlans.value = plans + added }
+        selectTab("悬浮界面")
+        text(removed.name).assertDoesNotExist()
+        text(added.name).performScrollTo().assertIsDisplayed()
+        button("保存").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(plans[1].id, plans[0].id, added.id), savedPlanBar?.order)
+            assertEquals(setOf(plans[1].id), savedPlanBar?.hidden)
+        }
+    }
+
     private fun configuration() =
         DeviceConfigurationOverride.ForcedSize(DpSize(viewportWidth.dp, viewportHeight.dp)) then
             DeviceConfigurationOverride.FontScale(fontScale) then
             DeviceConfigurationOverride.LayoutDirection(LayoutDirection.Ltr)
 
-    private fun showConstrainedSettings(host: UiHost) {
+    private fun showConstrainedSettings(
+        host: UiHost,
+        planBarPlans: () -> List<MappingPlan> = { plans },
+        onClearUsage: () -> Unit = {},
+    ) {
         compose.setContent {
             DeviceConfigurationOverride(configuration()) {
                 KeyWeaveManagementTheme {
-                    // ForcedSize cannot resize a separate Android Dialog window. Constrain the
-                    // production content here, and exercise the actual window through MapperApp above.
                     Box(Modifier.fillMaxSize().testTag("settingsTestViewport"), contentAlignment = Alignment.Center) {
                         Surface(
-                            Modifier.dialogSize(DialogSize.Settings).testTag("settingsTestSurface"),
+                            Modifier.padding(12.dp).fillMaxSize().testTag("workspaceSettings"),
                             shape = MaterialTheme.shapes.extraLarge,
                             color = MaterialTheme.colorScheme.surfaceContainer,
                         ) {
-                            Column {
-                                SettingsHeader()
-                                val state = host.state.collectAsState().value
-                                SettingsPage(
-                                    host = host, state = state, active = state.config.activeProfile, ready = true,
-                                    onProfile = {}, onResolveReminder = {}, onCreateProfile = {},
-                                    onShareProfile = {}, onPause = {}, onAccess = {}, onImport = {}, onExport = {},
-                                    onGestureSettings = {}, onFeedbackSettings = {}, onClearUsage = {},
-                                    onExportUsage = {}, onUsageHeat = {}, onHaptics = { _, _ -> },
-                                    planBarDevice = device, planBarPackage = "com.settings.layout", planBarPlans = plans,
-                                    onPlanBarSettings = { savedPlanBar = it }, updates = host.updates,
-                                )
-                            }
+                            val state = host.state.collectAsState().value
+                            SettingsPage(
+                                host = host, state = state, active = state.config.activeProfile, ready = true,
+                                onResolveReminder = {}, onCustomMotionEnabled = {},
+                                onPause = {}, onAccess = {}, onImport = {}, onExport = {},
+                                onGestureSettings = {}, onFeedbackSettings = {}, onClearUsage = onClearUsage,
+                                onExportUsage = {}, onHaptics = { _, _ -> },
+                                planBarDevice = device, planBarPackage = "com.settings.layout", planBarPlans = planBarPlans(),
+                                onPlanBarSettings = { savedPlanBar = it }, updates = host.updates,
+                            )
                         }
                     }
                 }
             }
         }
         text("设置与更新").assertIsDisplayed()
-        assertTabs("常规")
-        button("完成").assertIsDisplayed().assertIsEnabled()
+        assertTabs("服务与权限")
     }
 
     private fun text(label: String) = compose.onNode(hasText(label) and inSettings)
     private fun button(label: String) = compose.onNode(hasText(label) and hasClickAction() and inSettings)
     private fun tab(label: String) = compose.onNode(
-        hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and inSettings,
+        hasContentDescription(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and inSettings,
     )
     private fun content() = compose.onNode(
         hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and inSettings,
@@ -244,7 +310,6 @@ class SettingsLayoutTest(
     private fun selectTab(label: String) {
         tab(label).assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
         assertTabs(label)
-        button("完成").assertIsDisplayed().assertIsEnabled()
     }
 
     private fun assertTabs(selected: String) {
@@ -286,14 +351,14 @@ class SettingsLayoutTest(
         try {
             context.getSharedPreferences(updatePreferences, Context.MODE_PRIVATE).edit().clear().commit()
             val backend = CalibrationHost(device)
-            val profiles = (0 until if (longContent) 14 else 1).map { index ->
-                Profile("settings-profile-$index", "回归配置组 $index", devices = listOf(device))
-            }
+            val reminders = List(if (longContent) 14 else 0) { PendingRule("待处理 $it", "请重新录制", "") }
+            val profile = Profile("settings-profile", "回归配置组", devices = listOf(device), pending = reminders)
             backend.state.value = UiState(
-                config = MappingConfig(profiles = profiles, activeProfileId = profiles.first().id),
+                config = MappingConfig(profiles = listOf(profile), activeProfileId = profile.id),
                 devices = listOf(UiDevice(device)), devicesLoaded = true,
                 accessibility = AccessibilityStatus.CONNECTED, keyboardReady = true,
-                keyboardStatus = if (longContent) (1..16).joinToString("\n") { "权限布局回归说明 $it" } else null,
+                coexistenceWarning = if (longContent) (1..12).joinToString("\n") { "诊断布局回归说明 $it" } else null,
+                keyboardStatus = if (longContent) (1..32).joinToString("\n") { "权限布局回归说明 $it" } else null,
             )
             val host = object : UiHost by backend {
                 override val updates = AppUpdateController(updateContext, scope)

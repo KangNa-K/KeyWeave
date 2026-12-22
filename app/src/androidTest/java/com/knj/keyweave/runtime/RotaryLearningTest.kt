@@ -18,6 +18,32 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class RotaryLearningTest {
+    @Test fun learningRecapturesATourBoxPressAfterItsReleaseWasLost() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val runtime = (context.applicationContext as MapperApplication).runtime
+        val device = DeviceIdentity("stuck-learning-ble", "TourBox Lite", Transport.TOURBOX_BLE)
+        val control = InputControl.TourBox(TourBoxControl.TOP.code)
+        val input = MapperRuntime::class.java.getDeclaredMethod(
+            "handleTourBox", DeviceIdentity::class.java, InputControl.TourBox::class.java,
+            Boolean::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+
+        withContext(Dispatchers.Main.immediate) {
+            // Simulate a press whose release was lost before the user starts recording.
+            input.invoke(runtime, device, control, true, SystemClock.uptimeMillis())
+            val result = async(start = CoroutineStart.UNDISPATCHED) { runtime.learn(device.id) }
+            input.invoke(runtime, device, control, true, SystemClock.uptimeMillis() + 1)
+            try {
+                val learned = withTimeout(1_000) { result.await() }
+                assertEquals(device, learned.device)
+                assertEquals(control, learned.control)
+            } finally {
+                runtime.cancelLearn()
+                result.cancel()
+            }
+        }
+    }
+
     @Test fun delayedRotaryInputStillCompletesLearningAndProbe() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val runtime = (context.applicationContext as MapperApplication).runtime

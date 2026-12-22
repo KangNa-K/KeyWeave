@@ -1,6 +1,5 @@
 package com.knj.keyweave.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,7 +24,6 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -141,7 +139,7 @@ internal fun LazyListScope.padBindingRows(
     onSelect: (String) -> Unit,
 ) {
     if (bindings.isEmpty() && (onlyEmpty || other.isEmpty())) {
-        item { SupportingText("请先在设备检查中校准按键") }
+        item { SupportingText("请先在「设备与连接」中校准按键") }
     } else if (onlyEmpty && bindings.size == previews.size) {
         item { SupportingText("没有空键") }
     }
@@ -226,9 +224,9 @@ internal fun PadBindingDiagram(
     val reversed = rotation == PadRotation.Inverted || rotation == PadRotation.Left
     val leftKeys = if (reversed) right.asReversed() else left
     val rightKeys = if (reversed) left.asReversed() else right
-    val colors = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
-    val leader = colors.outline.copy(alpha = if (selected != null) .34f else if (dark) .49f else .44f)
+    val leaders = rememberDiagramLeaders(selected != null || pressed.isNotEmpty())
+    val filterEmpty = onlyEmpty && !heatMode
+    val emptySlots = if (filterEmpty) controls - actions.keys else emptySet()
     val density = LocalDensity.current
     val fontScale = density.fontScale.coerceAtLeast(1f)
     val rowHeight = with(density) {
@@ -267,7 +265,7 @@ internal fun PadBindingDiagram(
                         leadingIcon = if (micro && slot in 15..16) ({ color -> MicroKeyIcon(slot, color) }) else null,
                         selected = highlighted(slot), height = rowHeight, enabled = enabled,
                         modifier = labelModifier, unavailable = unavailable,
-                        onlyEmpty = onlyEmpty && unavailable == null,
+                        onlyEmpty = filterEmpty && unavailable == null,
                         onClick = { onSelect(slot) },
                     ) { color ->
                         if (preview != null) CompactBinding(preview, highlighted(slot), color)
@@ -282,13 +280,13 @@ internal fun PadBindingDiagram(
         val gap = ((maxWidth - 720.dp) * .225f + 18.dp).coerceIn(18.dp, 36.dp)
         val labelWidth = (maxWidth * .22f).coerceIn(136.dp * fontScale, 220.dp * fontScale)
         val ratio = rotation.ratio(microViewport)
-        val imageWidth = minOf(maxWidth - (gap + labelWidth) * 2, rowHeight * leftKeys.size * ratio, rowHeight * 9, 540.dp)
+        val imageWidth = minOf(maxWidth - (gap + labelWidth) * 2, rowHeight * leftKeys.size * ratio, rowHeight * 10, 600.dp)
         if (imageWidth < (if (rotation.vertical) 180.dp else 240.dp)) {
             val singleColumn = maxWidth < 252.dp * fontScale
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 PadDeviceDiagram(diagram, selected, actions.keys, pressed, onSelect,
                     Modifier.widthIn(max = if (rotation.vertical) 280.dp else 420.dp), enabled = enabled, intro = intro, rotation = rotation,
-                    heatLevels = heatLevels, heatMode = heatMode)
+                    highlightedKeys = emptySlots, heatLevels = heatLevels, heatMode = heatMode)
                 if (singleColumn) {
                     Labels(leftKeys + rightKeys, Modifier.fillMaxWidth())
                 } else {
@@ -325,9 +323,7 @@ internal fun PadBindingDiagram(
                 }
                 Triple(callout, path, anchor)
             }
-            val lines = routes(leftKeys, true) + routes(rightKeys, false)
-            val normal = Stroke(1.dp.toPx())
-            val bold = Stroke(1.75.dp.toPx())
+            val lines = (routes(leftKeys, true) + routes(rightKeys, false)).sortedBy { highlighted(it.first.slot) }
             onDrawWithContent {
                 drawContent()
                 val frame = intro?.frame
@@ -335,16 +331,15 @@ internal fun PadBindingDiagram(
                     val progress = frame?.leaderProgress(callout.group) ?: 1f
                     if (progress <= 0f) continue
                     val active = highlighted(callout.slot)
-                    val color = if (active) colors.primary else leader
                     val visible = if (trace != null && progress < 1f) trace.trace(path, progress) else path
-                    drawPath(visible, color, style = if (active) bold else normal)
-                    drawCircle(color, if (active) 2.5.dp.toPx() else 1.8.dp.toPx(), anchor)
+                    leaders.draw(this, visible, anchor, active, dimmed = filterEmpty && callout.slot !in emptySlots)
                 }
             }
         }) {
             PadDeviceDiagram(diagram, selected, actions.keys, pressed, onSelect,
                 Modifier.align(Alignment.Center).width(imageWidth).testTag("${diagram.key}Device"), showShoulderLabels = false,
-                enabled = enabled, intro = intro, rotation = rotation, heatLevels = heatLevels, heatMode = heatMode)
+                enabled = enabled, intro = intro, rotation = rotation,
+                highlightedKeys = emptySlots, heatLevels = heatLevels, heatMode = heatMode)
             Labels(leftKeys, Modifier.align(AbsoluteAlignment.CenterLeft).width(labelWidth))
             Labels(rightKeys, Modifier.align(AbsoluteAlignment.CenterRight).width(labelWidth))
         }

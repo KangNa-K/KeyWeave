@@ -6,11 +6,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.knj.keyweave.model.*
 import com.knj.keyweave.presets.SharedPlan
@@ -28,7 +31,6 @@ internal fun PlanManager(
     apps: List<UiApp>,
     selectedDevice: DeviceIdentity?,
     appScope: String?,
-    startWithGroup: Boolean,
     busy: Boolean,
     onBack: () -> Unit,
     onApply: (MappingConfig, MappingConfig, DeviceIdentity?, String?) -> Unit,
@@ -105,7 +107,7 @@ internal fun PlanManager(
     var profileId by rememberSaveable { mutableStateOf(config.activeProfileId) }
     val source = profiles.firstOrNull { it.id == profileId } ?: config.activeProfile
     val groups = remember(source) { source.planGroups() }
-    var groupMode by rememberSaveable { mutableStateOf(startWithGroup) }
+    var groupMode by rememberSaveable { mutableStateOf(selectedDevice == null) }
     val whole = groupMode || groups.isEmpty()
     var groupIndex by rememberSaveable(source.id) {
         mutableIntStateOf(groups.indexOfFirst {
@@ -162,7 +164,21 @@ internal fun PlanManager(
     (state.loadError ?: error)?.let { ErrorMessage(it) }
     message?.let { SupportingText(it) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 740.dp
+        val wide = maxWidth >= 840.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val libraryWidth = (maxWidth * .3f).coerceIn(304.dp, 384.dp)
+        val previewScroll = rememberLazyListState()
+        LaunchedEffect(source.id, groupIndex, whole, selected?.id, uri, rebinding) {
+            if (wide) previewScroll.scrollToItem(0)
+        }
+        val applyPlan: @Composable () -> Unit = {
+            if (plan != null) {
+                val candidate = result?.getOrNull()
+                Button(enabled = ready && candidate != null && hasContent, modifier = Modifier.fillMaxWidth(), onClick = {
+                    val scope = plan.scopes.firstOrNull()
+                    onApply(config, requireNotNull(candidate), scope?.let { targets[it.device] }, scope?.packageName)
+                }) { Text(if (importing) "导入并启用" else "保存副本并启用") }
+            }
+        }
         val controls: @Composable () -> Unit = {
             ManagementPanel {
                 if (applying) {
@@ -200,17 +216,14 @@ internal fun PlanManager(
                                 onExtra = { editedBindings = bindings.mapIndexed { slot, value -> if (slot == index) "" else value } })
                         }
                         result?.exceptionOrNull()?.let { ErrorMessage(it.message ?: "请检查方案冲突。") }
-                        Button(enabled = ready && result?.isSuccess == true && hasContent, onClick = {
-                            val scope = plan.scopes.firstOrNull()
-                            onApply(config, requireNotNull(result).getOrThrow(), scope?.let { targets[it.device] }, scope?.packageName)
-                        }) { Text(if (importing) "导入并启用" else "保存副本并启用") }
+                        if (!wide) applyPlan()
                     }
                 } else {
-                    FilledTonalButton(enabled = ready, onClick = {
+                    FilledTonalButton(enabled = ready, modifier = Modifier.fillMaxWidth(), onClick = {
                         runFileAction { open.launch(arrayOf(JSON_TYPE, "text/plain", "application/octet-stream")) }
                     }) { Text("从文件导入") }
                     HorizontalDivider()
-                    SupportingText("来源配置组")
+                    SectionTitle("来源配置组")
                     WorkbenchPicker("配置组", profiles.map { WorkbenchChoice(it.id, it.name) }, source.id,
                         ready, { profileId = requireNotNull(it) }, icon = null)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -222,9 +235,30 @@ internal fun PlanManager(
                             val device = source.devices.first { it.id == item.deviceId }
                             WorkbenchChoice(index.toString(), "${deviceNames[device.id] ?: device.name} · ${appName(item.packageName)}")
                         }, groups.indexOf(group).toString(), ready, { groupIndex = requireNotNull(it).toInt() }, icon = null)
-                        WorkbenchPicker("方案", group.plans.map {
-                            WorkbenchChoice(it.id, it.name + if (it.id == group.activeId) " · 当前" else "")
-                        }, selected?.id, ready, { layoutId = it }, icon = null)
+                        if (wide) {
+                            HorizontalDivider()
+                            val colors = MaterialTheme.colorScheme
+                            group.plans.forEach { item ->
+                                val active = selected?.id == item.id
+                                Surface(selected = active, onClick = { layoutId = item.id }, enabled = ready,
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = if (active) colors.primaryContainer else colors.surfaceContainerLow) {
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                                            color = if (active) colors.onPrimaryContainer else colors.onSurface)
+                                        if (group.activeId == item.id) {
+                                            Text("当前", color = colors.tertiary, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            WorkbenchPicker("方案", group.plans.map {
+                                WorkbenchChoice(it.id, it.name + if (it.id == group.activeId) " · 当前" else "")
+                            }, selected?.id, ready, { layoutId = it }, icon = null)
+                        }
                         SupportingText("仅导出所选范围的映射和关联菜单。")
                     } else SupportingText("包含全局映射、应用方案、备用布局和自定义菜单。")
                     if (hasContent) {
@@ -243,8 +277,15 @@ internal fun PlanManager(
             }
         }
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (wide) LazyColumn(Modifier.width(330.dp)) { item { controls() } }
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (wide) {
+                Column(Modifier.width(libraryWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    key(applying) {
+                        LazyColumn(Modifier.weight(1f)) { item { controls() } }
+                    }
+                    if (applying) applyPlan()
+                }
+            }
+            LazyColumn(Modifier.weight(1f), state = previewScroll, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!wide) item { controls() }
                 if (preview != null) {
                     item {
@@ -253,7 +294,7 @@ internal fun PlanManager(
                             if (!hasContent) SupportingText("当前范围暂无可分享的映射。")
                             else SupportingText("${preview.devices.size} 台设备 · ${preview.layouts.size} 套方案 · ${preview.ruleCount} 条映射 · ${preview.menus.size} 个菜单")
                             if (preview.reminders.isNotEmpty()) {
-                                SupportingText("需重新录制 ${preview.reminders.size} 个触屏动作")
+                                Text("需重新录制 ${preview.reminders.size} 个触屏动作", color = MaterialTheme.colorScheme.error)
                             }
                             if (preview.legacyReminders.isNotEmpty()) {
                                 SupportingText("旧版文件只记录了部分动作的名称。请核对对应按键，重录前可能触发全局映射。")
@@ -292,14 +333,22 @@ internal fun PlanManager(
 
 @Composable
 private fun ActionPreview(label: String, action: OutputAction?, enabled: Boolean, menus: List<ActionMenu>) {
-    Column {
-        Text(label + if (enabled) "" else " · 已停用", style = MaterialTheme.typography.titleSmall)
-        SupportingText(action?.label(menus) ?: "待配置")
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label + if (enabled) "" else " · 已停用", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                if (action is OutputAction.KeyStroke) {
+                    ActionOutput(action, compact = true)
+                } else SupportingText(action?.label(menus) ?: "待配置")
+            }
+        }
         if (action is OutputAction.Macro) SupportingText(action.steps.joinToString(" → ") {
             when (it) {
                 is MacroStep.Keys -> it.keys.shortcutLabel()
                 is MacroStep.Wait -> "${it.millis} ms"
             }
         })
+        HorizontalDivider()
     }
 }

@@ -7,7 +7,6 @@ import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -211,6 +210,7 @@ internal class DeviceDiagramOverlay(
 
     @Composable
     private fun Toolbar() {
+        val colors = MaterialTheme.colorScheme
         if (!controlsVisible) {
             IconButton(
                 onClick = { controlsVisible = true; layout() },
@@ -218,10 +218,10 @@ internal class DeviceDiagramOverlay(
             ) {
                 Surface(
                     modifier = Modifier.size(28.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)),
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.surfaceContainer.copy(alpha = .8f),
+                    contentColor = colors.onSurfaceVariant,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -235,7 +235,11 @@ internal class DeviceDiagramOverlay(
             return
         }
 
-        Surface(shape = RoundedCornerShape(12.dp)) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = colors.surfaceContainer,
+            border = BorderStroke(1.dp, if (expanded) colors.primary.copy(alpha = .45f) else colors.outlineVariant),
+        ) {
             Column(Modifier.padding(horizontal = 12.dp)) {
                 Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {

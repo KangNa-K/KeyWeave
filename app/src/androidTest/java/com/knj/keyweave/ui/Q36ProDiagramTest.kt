@@ -17,9 +17,11 @@ import com.knj.keyweave.model.Rule as MappingRule
 import com.knj.keyweave.model.SystemAction
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
+import com.knj.keyweave.model.slotKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -161,6 +163,29 @@ class Q36ProDiagramTest {
         compose.onNodeWithContentDescription("搜索映射").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
         compose.onNodeWithTag("q36ProDevice").assertIsDisplayed()
+    }
+
+    @Test fun pressesDuringEditingDoNotSelectAKeyAfterClosing() {
+        val key = InputControl.Key(113, 29)
+        val settings = HidSettings(bindings = listOf(PhysicalControl(15, key)))
+        val enabled = mutableStateOf(false)
+        val press = mutableStateOf<UiHidSignal?>(null)
+        val selected = mutableListOf<String?>()
+        compose.setContent {
+            MappingOverview(
+                entries = emptyList(), devices = mapOf(device.id to device), selectedId = null,
+                ready = true, captureReady = true, capturing = false, pad = device, settings = settings,
+                recentPress = press.value, physicalSelectionEnabled = enabled.value,
+                onSelect = { selected.add(it) }, onCapture = {}, onBinding = { _, _, _ -> },
+            )
+        }
+        compose.runOnIdle { press.value = UiHidSignal(device.id, key, true, false, sequence = 1) }
+        compose.runOnIdle { enabled.value = true }
+        compose.runOnIdle {
+            assertTrue(selected.isEmpty())
+            press.value = press.value?.copy(sequence = 2)
+        }
+        compose.runOnIdle { assertEquals(device.padEntry(slotKey(15)).id, selected.single()) }
     }
 
     @Test fun calibratedStickClickHighlightsAndOpensItsBinding() {

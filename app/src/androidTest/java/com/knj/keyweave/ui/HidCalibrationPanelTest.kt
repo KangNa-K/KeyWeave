@@ -1,6 +1,7 @@
 package com.knj.keyweave.ui
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
@@ -23,11 +24,25 @@ class HidCalibrationPanelTest {
     private val first = InputControl.Key(29, 30)
     private val host = CalibrationHost(device)
 
+    @Composable
+    private fun DeviceScreen(backend: UiHost) {
+        val state = backend.state.collectAsState().value
+        MaterialTheme {
+            DevicesPage(
+                host = backend, state = state, profile = state.config.activeProfile,
+                capturing = false, captureDeviceId = null, ready = true,
+                tourBoxModel = TourBoxDiagramModel.ELITE_PLUS, onTourBoxModelPicker = {},
+                onAccess = {}, onDeviceAction = { _, _ -> }, onLearn = { _, _ -> },
+                quickStart = {}, onConfigureTourBox = {},
+            )
+        }
+    }
+
     private fun open() {
         compose.setContent {
-            MaterialTheme { HidCalibrationPanel(host, host.state.collectAsState().value) }
+            DeviceScreen(host)
         }
-        compose.onNodeWithText(device.name).performClick()
+        tap("诊断与校准")
     }
 
     private fun tap(text: String) {
@@ -42,9 +57,9 @@ class HidCalibrationPanelTest {
             config = MappingConfig(hidSettings = mapOf(q36.id to settings)),
         )
         compose.setContent {
-            MaterialTheme { HidCalibrationPanel(q36Host, q36Host.state.collectAsState().value) }
+            DeviceScreen(q36Host)
         }
-        compose.onNodeWithText(q36.name).performClick()
+        tap("诊断与校准")
         val toggle = compose.onNodeWithText("接管 Q36 按键").performScrollTo()
         toggle.assertIsOn()
         compose.onNodeWithText("读取 L3 和原始按键。未映射按键的板载键鼠功能和宏需在 KeyWeave 中配置。")
@@ -58,7 +73,7 @@ class HidCalibrationPanelTest {
                 q36Host.state.value.config.hidSettings.getValue(q36.id))
         }
 
-        compose.onNodeWithText(q36.name).performClick()
+        tap("诊断与校准")
         val reopenedToggle = compose.onNodeWithText("接管 Q36 按键").performScrollTo()
         reopenedToggle.assertIsOff().performClick().assertIsOn()
         compose.onNodeWithText("保存").performClick()
@@ -73,12 +88,12 @@ class HidCalibrationPanelTest {
         val q36 = DeviceIdentity("q36-k", "Q36 Pro for KM Keyboard", Transport.HID)
         val q36Host = CalibrationHost(q36)
         compose.setContent {
-            MaterialTheme { HidCalibrationPanel(q36Host, q36Host.state.collectAsState().value) }
+            DeviceScreen(q36Host)
         }
-        compose.onNodeWithText(q36.name).performClick()
+        tap("诊断与校准")
         tap("接管 Q36 按键")
         compose.onNodeWithText("取消").performClick()
-        compose.onNodeWithText(q36.name).performClick()
+        tap("诊断与校准")
         compose.onNodeWithText("接管 Q36 按键").performScrollTo().assertIsOn()
         compose.runOnIdle {
             assertEquals(0, q36Host.writes)
@@ -104,9 +119,9 @@ class HidCalibrationPanelTest {
             }
         }
         compose.setContent {
-            MaterialTheme { HidCalibrationPanel(q36Host, q36Host.state.collectAsState().value) }
+            DeviceScreen(q36Host)
         }
-        compose.onNodeWithText(q36.name).performClick()
+        tap("诊断与校准")
         compose.onNodeWithText("从手柄读取").assertDoesNotExist()
         compose.onNodeWithText("固件").assertIsDisplayed().performClick()
         compose.onNodeWithText("保存到手柄").assertIsNotEnabled()
@@ -125,13 +140,13 @@ class HidCalibrationPanelTest {
 
     @Test fun q36TakeoverIsHiddenForOtherInputProfiles() {
         compose.setContent {
-            MaterialTheme { HidCalibrationPanel(host, host.state.collectAsState().value) }
+            DeviceScreen(host)
         }
         for (name in listOf(device.name, "ShanWan Q36 Pro", "Q36 Pro XInput", "Q36 Pro for KM Mouse")) {
             compose.runOnIdle {
                 host.state.value = host.state.value.copy(devices = listOf(UiDevice(device.copy(name = name))))
             }
-            compose.onNodeWithText(name).performClick()
+            tap("诊断与校准")
             compose.onNodeWithText("接管 Q36 按键").assertDoesNotExist()
             compose.onNodeWithText("取消").performClick()
         }
@@ -189,7 +204,7 @@ class HidCalibrationPanelTest {
             assertEquals(settings.copy(gyro = gyro.copy(enabled = true, wheelButtonCode = 102)),
                 host.state.value.config.hidSettings.getValue(device.id))
         }
-        compose.onNodeWithText(device.name).performClick()
+        tap("诊断与校准")
         compose.onNodeWithText("体感").performClick()
         compose.onNodeWithText("启用陀螺仪控制").performScrollTo().assertIsOn()
         compose.onNodeWithText("工具轮按住键码").performScrollTo().assertTextContains("102")
@@ -231,7 +246,7 @@ class HidCalibrationPanelTest {
             )), host.state.value.config.hidSettings.getValue(device.id))
             assertEquals("com.other", host.state.value.foregroundPackage)
         }
-        compose.onNodeWithText(device.name).performClick()
+        tap("诊断与校准")
         compose.onNodeWithText("体感").performClick()
         compose.onNodeWithText("顺时针竖直").performScrollTo().assertIsSelected()
     }
@@ -289,10 +304,10 @@ class HidCalibrationPanelTest {
         compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
         compose.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                MaterialTheme { HidCalibrationPanel(host, host.state.collectAsState().value) }
+                DeviceScreen(host)
             }
         }
-        compose.onNodeWithText(device.name).performClick()
+        tap("诊断与校准")
         tap("更多诊断")
         tap("蓝牙 LE")
         compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }

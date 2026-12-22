@@ -101,13 +101,17 @@ internal fun CustomDeviceEditor(
     accessibilityReady: Boolean,
     ready: Boolean,
     modifier: Modifier = Modifier,
+    initialControlId: String? = null,
     onChange: (CustomDeviceTemplate) -> Unit,
     onSave: (CustomDeviceTemplate) -> Unit,
     onCancel: () -> Unit,
     onCapture: (String, (InputControl.Key) -> Unit) -> Unit,
 ) {
     val latest by rememberUpdatedState(template)
-    var selectedIds by rememberSaveable(template.id) { mutableStateOf(template.controls.firstOrNull()?.id?.let(::listOf).orEmpty()) }
+    var selectedIds by rememberSaveable(template.id) {
+        val initial = template.controls.find { it.id == initialControlId } ?: template.controls.firstOrNull()
+        mutableStateOf(initial?.id?.let(::listOf).orEmpty())
+    }
     var multiSelect by rememberSaveable(template.id) { mutableStateOf(false) }
     var proportional by rememberSaveable(template.id) { mutableStateOf(true) }
     var snapEnabled by rememberSaveable(template.id) { mutableStateOf(true) }
@@ -323,7 +327,7 @@ internal fun CustomDeviceEditor(
         item("motion") {
             HorizontalDivider()
             SectionTitle("设备动效")
-            if (!globalMotion.enabled) SupportingText("设备检查中的动效总开关已关闭")
+            if (!globalMotion.enabled) SupportingText("「设置与更新 → 操作与反馈」中的自定义设备动效已关闭")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CustomDeviceMotionPreset.entries.forEach { preset ->
                     val label = when (preset) {

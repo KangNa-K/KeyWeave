@@ -1,11 +1,12 @@
 package com.knj.keyweave.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -129,6 +130,8 @@ internal fun TourBoxWorkbench(
     onTuneWheel: ((TourBoxWheel) -> Unit)?,
     onEditControl: (TourBoxControl, TourBoxControl?, TriggerGesture) -> Unit,
     onRule: (RuleRow) -> Unit,
+    editorContent: (@Composable (Modifier) -> Unit)? = null,
+    onEditorBack: () -> Unit = {},
     onOverviewVisible: (Boolean) -> Unit = {},
     intro: TourBoxLaunchIntro? = null,
     usageHeatActive: Boolean = false,
@@ -162,7 +165,7 @@ internal fun TourBoxWorkbench(
     val coroutine = rememberCoroutineScope()
     val detail = selected?.takeIf { it.id in allControls }?.let { TourBoxBindingKeys(it, selectedPrefix) }
     val combinationMode = combinationTab || detail?.prefix != null
-    val expanded = detail != null || browserOpen
+    val expanded = detail != null || browserOpen || editorContent != null
     val overviewVisible = !expanded && !mapScrollState.canScrollBackward
     SideEffect { onOverviewVisible(overviewVisible) }
     val livePress = physicalSelection?.takeIf { ready && canConfigure && !editing && it.sequence != lastHandledPress }
@@ -194,6 +197,7 @@ internal fun TourBoxWorkbench(
     val choose: (TourBoxControl) -> Unit = { control ->
         lastHandledPress = physicalSelection?.sequence
         when {
+            editing -> if (!combinationMode && control != selected) onSelection(control, null)
             !combinationMode -> onSelection(control, null)
             adding -> {
                 val first = pendingPrefix
@@ -241,7 +245,7 @@ internal fun TourBoxWorkbench(
         }
     }
 
-    BackHandler(enabled = ready && !editing && expanded, onBack = ::showOverview)
+    WorkspaceBackHandler(enabled = ready && !editing && expanded, onBack = ::showOverview)
 
     val mapHeader: @Composable (Boolean) -> Unit = { compact ->
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -265,7 +269,7 @@ internal fun TourBoxWorkbench(
                             val active = combinationMode == combo
                             val colors = MaterialTheme.colorScheme
                             Box(Modifier.weight(1f).heightIn(min = 48.dp)
-                                .selectable(selected = active, enabled = ready, role = Role.Tab, onClick = {
+                                .selectable(selected = active, enabled = ready && !editing, role = Role.Tab, onClick = {
                                     if (combo != combinationMode) {
                                         browserOpen = true
                                         combinationTab = combo
@@ -282,7 +286,7 @@ internal fun TourBoxWorkbench(
                     }
                 }
                 if (combinationMode) {
-                    TextButton(enabled = ready && canConfigure, onClick = {
+                    TextButton(enabled = ready && canConfigure && !editing, onClick = {
                         browserOpen = true
                         combinationTab = true
                         val start = !adding
@@ -299,7 +303,7 @@ internal fun TourBoxWorkbench(
                         }
                     }
                 } else {
-                    EmptyBindingsFilter(onlyEmpty, emptyCount, ready, compact) {
+                    EmptyBindingsFilter(onlyEmpty, emptyCount, ready && !editing, compact) {
                         browserOpen = true
                         onlyEmpty = !onlyEmpty
                         resetDetail()
@@ -344,6 +348,17 @@ internal fun TourBoxWorkbench(
                             val inputs = panelRotation?.value?.filter { it.id in allControls }?.map { TourBoxBindingKeys(it) }
                                 ?: listOf(panelDetail)
                             val wheel = (panelRotation?.key ?: panelDetail.control).tunableWheel().takeIf { panelDetail.prefix == null }
+                            if (panelDetail.prefix != null && adding) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (savedCombination) "已有组合" else "新组合", Modifier.weight(1f),
+                                        style = MaterialTheme.typography.labelLarge)
+                                    if (!panelDetail.control.rotary) {
+                                        TextButton(enabled = interactive, onClick = {
+                                            onSelection(panelDetail.prefix, panelDetail.control)
+                                        }) { Text("交换顺序") }
+                                    }
+                                }
+                            }
                             TourBoxBindingDetail(
                                 inputs, model, bindings, interactive && canConfigure,
                                 cornerParent = corners,
@@ -365,6 +380,11 @@ internal fun TourBoxWorkbench(
                         combinationKeyFilter = null
                         combinationListState.requestScrollToItem(0)
                     }, label = { Text("包含 ${filter.label()}") })
+                }
+                if (adding) {
+                    SectionTitle(if (pendingPrefix == null) "第一步 · 选择按住键" else "第二步 · 选择触发键")
+                    SupportingText(pendingPrefix?.let { "按住 ${it.label()}，再点另一个键或旋转方向" }
+                        ?: "从设备图选择一个实体按键，旋转方向只能作为触发键。")
                 }
                 LazyColumn(
                     Modifier.fillMaxSize(), userScrollEnabled = interactive,
@@ -418,8 +438,11 @@ internal fun TourBoxWorkbench(
             }
         }
     }
-    BindingWorkbenchPanes(expanded, onDismiss = if (ready && !editing) ::showOverview else null,
-        detailContent = panel) { modifier, wide, diagramWidth ->
+    BindingWorkbenchPanes(expanded, onDismiss = when {
+        !ready -> null
+        editing -> onEditorBack
+        else -> ::showOverview
+    }, detailContent = editorContent ?: panel) { modifier, wide, diagramWidth ->
         ManagementPanel(modifier, padding = 0.dp, intro = intro) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val compactHeight = wide && maxHeight < 492.dp
@@ -485,11 +508,21 @@ internal fun BindingWorkbenchPanes(
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val density = LocalDensity.current
         val fontScale = density.fontScale.coerceAtLeast(1f)
-        val wide = maxWidth.value / fontScale >= 760f && maxHeight.value / fontScale >= 220f
+        val effectiveWidth = (LocalWorkspaceWidth.current ?: maxWidth).value / fontScale
+        val wide = effectiveWidth >= 840f && maxHeight.value / fontScale >= 220f
         val panelGap = 12.dp
-        val overviewWidth = if (wide) (maxWidth - panelGap) * .70f else maxWidth
-        val detailWidth = maxWidth - overviewWidth - panelGap
-        val bottomPanelHeight = (maxHeight * .64f).coerceAtMost((maxHeight - 110.dp).coerceAtLeast(maxHeight * .5f))
+        val detailWidth = when {
+            effectiveWidth >= 1100f -> ((maxWidth - panelGap) * .30f).coerceIn(360.dp, 440.dp)
+            wide -> ((maxWidth - panelGap) * .36f).coerceIn(320.dp, 360.dp)
+            else -> maxWidth
+        }
+        val overviewWidth = if (wide) maxWidth - detailWidth - panelGap else maxWidth
+        val defaultFraction = if (maxHeight >= 540.dp && onCollapsed == null) .50f else .64f
+        var sheetFraction by rememberSaveable { mutableFloatStateOf(defaultFraction) }
+        LaunchedEffect(visible, expanded) {
+            if (!visible && !expanded) sheetFraction = defaultFraction
+        }
+        val bottomPanelHeight = maxHeight * sheetFraction
         val travel = with(density) { (detailWidth + panelGap).toPx() }
         val overviewPosition = if (wide) {
             Modifier.fillMaxHeight().layout { measurable, constraints ->
@@ -548,7 +581,27 @@ internal fun BindingWorkbenchPanes(
                 dragging = false
             }
         }
-        Box(panelPosition.then(gesture).testTag("bindingDetailPane")) { detailContent(Modifier.fillMaxSize()) }
+        val heightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+        Column(panelPosition.then(gesture).testTag("bindingDetailPane")) {
+            if (!wide && onDismiss != null) {
+                val handle = rememberDraggableState { delta ->
+                    sheetFraction = (sheetFraction - delta / heightPx).coerceIn(.18f, .90f)
+                }
+                Box(
+                    Modifier.fillMaxWidth().height(32.dp)
+                        .semantics { contentDescription = "拖动调整详情高度" }
+                        .draggable(handle, Orientation.Vertical, enabled = expanded, onDragStopped = { velocity ->
+                            if (sheetFraction < .30f || velocity > with(density) { 1150.dp.toPx() }) {
+                                dismiss?.invoke()
+                            } else sheetFraction = sheetFraction.coerceIn(.40f, .90f)
+                        }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(40.dp, 4.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
+                }
+            }
+            detailContent(Modifier.weight(1f).fillMaxWidth())
+        }
     }
 }
 

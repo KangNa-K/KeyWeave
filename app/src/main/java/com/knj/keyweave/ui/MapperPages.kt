@@ -2,12 +2,17 @@
 
 package com.knj.keyweave.ui
 
-import com.knj.keyweave.model.allRules
 import com.knj.keyweave.model.PendingRule
 import com.knj.keyweave.model.HidDiagram
 import com.knj.keyweave.model.pendingTasks
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings as AndroidSettings
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,14 +26,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,6 +43,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MonitorHeart
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -56,34 +58,36 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.CustomDeviceTemplate
@@ -97,6 +101,7 @@ import com.knj.keyweave.model.MappingPlan
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.PlanBarPosition
 import com.knj.keyweave.model.PlanBarSettings
+import com.knj.keyweave.model.withPlanIds
 import com.knj.keyweave.model.PlanBarSize
 import com.knj.keyweave.model.ActionFeedbackSettings
 import com.knj.keyweave.model.Transport
@@ -120,53 +125,68 @@ internal fun DevicesPage(
     onAccess: (UiAccess) -> Unit,
     onDeviceAction: (UiDeviceAction, String?) -> Unit,
     onLearn: (DeviceIdentity, Boolean) -> Unit,
+    host: UiHost? = null,
     customDevices: List<CustomDeviceTemplate> = emptyList(),
     onCreateCustomDevice: () -> Unit = {},
     onEditCustomDevice: (CustomDeviceTemplate) -> Unit = {},
-    onCustomMotionEnabled: (Boolean) -> Unit = {},
     onHidDiagram: (DeviceIdentity, HidDiagram?) -> Unit = { _, _ -> },
     onToggleDeviceDiagram: (DeviceDiagram, DeviceIdentity?) -> Unit = { _, _ -> },
     quickStart: @Composable () -> Unit,
     onConfigureTourBox: (TourBoxControl) -> Unit,
 ) {
-    val live = state.devices.filter { it.connected || it.needsConfirmation }
-    val liveTourBox = live.firstOrNull { it.connected && it.identity.transport != Transport.HID }
-        ?.identity?.takeIf { state.tourBoxConnected }
-    val disconnected = (state.devices.filterNot { it.connected || it.needsConfirmation }.map { it.identity } +
-        profile?.devices.orEmpty()).distinctBy { it.id }.filterNot { device -> live.any { it.identity.id == device.id } }
+    val devices = remember(state.devices, profile?.devices) {
+        (state.devices + profile?.devices.orEmpty().map { UiDevice(it, connected = false) })
+            .distinctBy { it.identity.id }
+    }
+    val connected = devices.filter { it.connected && !it.needsConfirmation }.map { it.identity }
+    val pending = devices.filter { it.needsConfirmation }.map { it.identity }
+    val history = devices.filter { !it.connected && !it.needsConfirmation }.map { it.identity }
+    val inspectionDevices = connected + pending + history
+    val liveTourBox = state.connectedTourBox
+    var selectedInspectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    val inspectionDevice = inspectionDevices.firstOrNull { it.id == selectedInspectionId }
+        ?: connected.firstOrNull { device -> customDevices.any { device.id in it.boundDeviceIds } }
+        ?: connected.firstOrNull { state.config.padDiagram(it) != null }
+        ?: inspectionDevices.firstOrNull()
+    val needsConfirmation = inspectionDevice != null && inspectionDevice in pending
+    val isConnected = inspectionDevice != null && inspectionDevice in connected
+    var calibrating by remember { mutableStateOf<DeviceIdentity?>(null) }
+    if (host != null) calibrating?.let { device ->
+        key(device.id) {
+            HidDialog(host, state, device, connected.any { it.id == device.id }) { calibrating = null }
+        }
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().padding(vertical = 12.dp)) {
         val twoColumns = maxWidth >= 840.dp && maxWidth.value / LocalDensity.current.fontScale >= 760f
+        val listWidth = (maxWidth * .32f).coerceIn(300.dp, 400.dp)
+        val previewHeight = when {
+            !twoColumns -> 520.dp
+            maxHeight < 500.dp -> maxHeight.coerceAtLeast(240.dp)
+            else -> (maxHeight * .64f).coerceIn(360.dp, 540.dp)
+        }
         val spacing = Arrangement.spacedBy(12.dp)
-        val inspectionDevices = remember(live, profile?.devices, customDevices) {
-            (live.filter { it.connected }.map { it.identity } + live.filter { it.needsConfirmation }.map { it.identity } +
-                profile?.devices.orEmpty())
-                .distinctBy { it.id }
+        val detailScroll = rememberScrollState()
+        val scope = rememberCoroutineScope()
+        val showPicker = !twoColumns && inspectionDevices.size > 1
+        var pickerOpen by remember(showPicker) { mutableStateOf(false) }
+        val selectDevice: (String) -> Unit = { id ->
+            pickerOpen = false
+            selectedInspectionId = id
+            scope.launch { detailScroll.scrollTo(0) }
         }
-        var selectedInspectionId by rememberSaveable { mutableStateOf<String?>(null) }
-        val preferredInspectionDevice = live.firstOrNull {
-            it.connected && customDevices.any { template -> it.identity.id in template.boundDeviceIds }
-        }?.identity ?: live.firstOrNull {
-            it.connected && state.config.padDiagram(it.identity) != null
-        }?.identity ?: live.firstOrNull { it.connected }?.identity ?: inspectionDevices.firstOrNull()
-        val liveInspectionIds = live.mapTo(mutableSetOf()) { it.identity.id }
-        LaunchedEffect(inspectionDevices.map { it.id }, liveInspectionIds, preferredInspectionDevice?.id) {
-            if (selectedInspectionId !in inspectionDevices.map { it.id } ||
-                (selectedInspectionId !in liveInspectionIds && preferredInspectionDevice?.id in liveInspectionIds)
-            ) {
-                selectedInspectionId = preferredInspectionDevice?.id
-            }
-        }
-        val inspectionDevice = inspectionDevices.firstOrNull { it.id == selectedInspectionId }
-            ?: preferredInspectionDevice
-        val otherLive = live.filterNot { it.identity.id == liveTourBox?.id || it.identity.id == inspectionDevice?.id }
         val inspectionPad = inspectionDevice?.let { state.config.padDiagram(it) }
         val inspectionTemplate = inspectionDevice?.let { device ->
             customDevices.firstOrNull { device.id in it.boundDeviceIds }
         }
+        val inspectionModel = if (inspectionDevice != null && inspectionDevice.transport != Transport.HID &&
+            inspectionDevice.id != liveTourBox?.id
+        ) {
+            savedDiagramModel(inspectionDevice)
+        } else tourBoxModel
         val inspectionDiagram = when {
             inspectionDevice == null -> null
-            inspectionDevice.transport != Transport.HID ->
-                DeviceDiagram.TourBox(tourBoxModel)
+            inspectionDevice.transport != Transport.HID -> DeviceDiagram.TourBox(inspectionModel)
             inspectionTemplate != null -> DeviceDiagram.Custom(inspectionTemplate)
             else -> inspectionPad
         }
@@ -185,24 +205,23 @@ internal fun DevicesPage(
             }
         }
         val inspectionSettings = inspectionDevice?.let { state.config.hidSettings[it.id] ?: HidSettings() } ?: HidSettings()
+        val hidSignal = state.hidSignal?.takeIf { isConnected && it.deviceId == inspectionDevice.id }
         val diagram = @Composable {
             DeviceInspectionPanel(
                 device = inspectionDevice,
-                devices = inspectionDevices,
                 customTemplate = inspectionTemplate,
-                model = tourBoxModel,
+                model = inspectionModel,
                 pad = inspectionPad,
-                customMotion = state.config.customDeviceMotion,
+                customMotion = inspectionTemplate?.effectiveMotion(state.config.customDeviceMotion)
+                    ?: state.config.customDeviceMotion,
                 onModelPicker = onTourBoxModelPicker,
-                pressedTourBox = state.pressedTourBoxControls,
-                pressedKeys = state.hidSignal?.takeIf { it.deviceId == inspectionDevice?.id }?.heldKeys.orEmpty(),
-                hidSignal = state.hidSignal?.takeIf { it.deviceId == inspectionDevice?.id },
+                pressedTourBox = if (inspectionDevice?.id == liveTourBox?.id) state.pressedTourBoxControls else emptySet(),
+                pressedKeys = hidSignal?.heldKeys.orEmpty(),
+                hidSignal = hidSignal,
                 mappedPadKeys = inspectionDevice?.padControls(inspectionSettings).orEmpty(),
                 ready = ready,
-                hasProfile = profile != null,
-                onDeviceSelected = { selectedInspectionId = it },
+                canEditTourBox = inspectionDevice != null && inspectionDevice.id == liveTourBox?.id && profile != null,
                 onConfigureTourBox = onConfigureTourBox,
-                onLearn = { inspectionDevice?.let { onLearn(it, false) } },
                 floatingDiagramButton = floatingDiagramButton,
                 diagramPicker = { compact ->
                     if (inspectionDevice?.transport == Transport.HID && inspectionTemplate == null) {
@@ -214,110 +233,187 @@ internal fun DevicesPage(
                 },
             )
         }
-        val devices: LazyListScope.() -> Unit = {
-            if (profile != null) item(key = "quick-start") { quickStart() }
-            item(key = "devices") {
-                ManagementPanel {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            SectionTitle("设备连接")
-                            SupportingText("${live.count { it.connected }} 台已连接 · ${live.count { it.needsConfirmation }} 台待确认")
-                        }
-                    }
-                    if (profile == null && !state.accessibilityReady) {
-                        FilledTonalButton(
-                            onClick = { onAccess(UiAccess.ACCESSIBILITY) }, enabled = ready && !state.accessibility.waiting,
-                        ) { Text(state.accessibility.action) }
-                    }
-                    if (state.hasTourBoxKeyboard || state.bleDiagnostics != null || state.tourBoxConnecting ||
-                        live.any { it.identity.transport != Transport.HID }
+        val connectionTools: @Composable () -> Unit = {
+            ManagementPanel {
+                SectionTitle("TourBox 专用连接")
+                TourBoxConnectionControls(state, liveTourBox, ready, onDeviceAction,
+                    showProgress = state.tourBoxConnecting)
+                HorizontalDivider()
+                HidConnectionEntry(ready)
+            }
+            ManagementPanel {
+                SectionTitle("自定义设备")
+                customDevices.forEach { template ->
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(enabled = ready, role = Role.Button) { onEditCustomDevice(template) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        HorizontalDivider()
-                        SectionTitle(liveTourBox?.name ?: "TourBox")
-                        TourBoxConnectionControls(state, liveTourBox, ready, onDeviceAction) {
-                            if (liveTourBox != null) {
-                                HardwareCaptureButton(
-                                    enabled = ready && profile != null,
-                                    capturing = capturing && captureDeviceId == liveTourBox.id,
-                                ) { onLearn(liveTourBox, false) }
-                            }
-                        }
-                    }
-                }
-            }
-            item(key = "custom-device-list") {
-                ManagementPanel {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            SectionTitle("自定义设备")
-                            if (customDevices.isNotEmpty()) SupportingText("${customDevices.size} 个已保存")
+                            Text(template.name, style = MaterialTheme.typography.titleSmall)
+                            SupportingText("${template.controls.size} 个控件")
                         }
-                        if (customDevices.isNotEmpty()) {
-                            Text("动效")
-                            Switch(state.config.customDeviceMotion.enabled, onCustomMotionEnabled, enabled = ready)
-                        }
+                        Text("编辑", color = MaterialTheme.colorScheme.primary)
                     }
-                    customDevices.forEach { template ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable(enabled = ready) { onEditCustomDevice(template) },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(template.name, style = MaterialTheme.typography.titleSmall)
-                                SupportingText("${template.controls.size} 个控件")
-                            }
-                            TextButton(onClick = { onEditCustomDevice(template) }, enabled = ready) { Text("编辑") }
-                        }
-                    }
-                    FilledTonalButton(onClick = onCreateCustomDevice, enabled = ready) { Text("创建自定义设备") }
                 }
-            }
-            if (otherLive.isNotEmpty()) item { SectionTitle("已识别设备") }
-            if (live.isEmpty() && profile == null) item {
-                EmptyPanel("暂无已识别设备", "键盘或手柄请通过 USB 或 Android 蓝牙设置连接。")
-            }
-            items(otherLive, key = { "live/${it.identity.id}" }) { device ->
-                DeviceCard(
-                    device = device.identity,
-                    status = when {
-                        device.needsConfirmation -> "待按键确认"
-                        device.connected -> "已连接"
-                        else -> "未连接"
-                    },
-                    enabled = ready && (device.connected || device.needsConfirmation) && profile != null,
-                    confirm = device.needsConfirmation,
-                    capturing = capturing && captureDeviceId == device.identity.id,
-                    onAction = { onLearn(device.identity, device.needsConfirmation) },
-                    diagramPicker = {
-                        if (device.identity.transport == Transport.HID &&
-                            customDevices.none { device.identity.id in it.boundDeviceIds }) {
-                            HidDiagramPicker(device.identity, state.config, ready) { onHidDiagram(device.identity, it) }
-                        }
-                    },
-                )
-            }
-            if (!twoColumns) item(key = "tourbox") { diagram() }
-            if (disconnected.isNotEmpty()) item { SectionTitle("当前方案已保存") }
-            items(disconnected, key = { "saved/${it.id}" }) { device ->
-                DeviceCard(device, "未连接", enabled = false, diagramPicker = {
-                    if (device.transport == Transport.HID && customDevices.none { device.id in it.boundDeviceIds }) {
-                        HidDiagramPicker(device, state.config, ready) { onHidDiagram(device, it) }
-                    }
-                })
+                FilledTonalButton(onClick = onCreateCustomDevice, enabled = ready) { Text("创建自定义设备") }
             }
         }
-        Row(Modifier.fillMaxSize(), horizontalArrangement = spacing) {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = spacing, content = devices)
-            if (twoColumns && inspectionDevice != null) Box(Modifier.weight(1f)) { diagram() }
+        val deviceGroups: @Composable () -> Unit = {
+            DeviceGroup("已连接", connected, inspectionDevice?.id, ready, selectDevice)
+            DeviceGroup("待确认", pending, inspectionDevice?.id, ready, selectDevice)
+            DeviceGroup("历史设备", history, inspectionDevice?.id, ready, selectDevice)
+        }
+        val details: @Composable () -> Unit = {
+            if (inspectionDevice != null) {
+                if (showPicker) {
+                    Box {
+                        FilledTonalButton(onClick = { pickerOpen = true }, enabled = ready,
+                            modifier = Modifier.fillMaxWidth().testTag("inspectionDevicePicker")) {
+                            Text(inspectionDevice.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (pending.isNotEmpty()) {
+                                Text("待确认 · ${pending.size}", Modifier.padding(start = 8.dp))
+                            }
+                            Icon(Icons.Default.ExpandMore, "切换设备")
+                        }
+                        DropdownMenu(expanded = pickerOpen, onDismissRequest = { pickerOpen = false },
+                            modifier = Modifier.width(300.dp)) {
+                            Column(Modifier.selectableGroup().padding(horizontal = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) { deviceGroups() }
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxWidth().heightIn(max = previewHeight)) { diagram() }
+                ManagementPanel {
+                    val status = when {
+                        needsConfirmation -> "待确认"
+                        !isConnected -> "已离线"
+                        inspectionDevice.transport == Transport.HID -> "系统已识别"
+                        liveTourBox?.id == inspectionDevice.id -> "专用通道已连接"
+                        else -> state.tourBoxStatus
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(inspectionDevice.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        StatusLabel(status)
+                    }
+                    when {
+                        needsConfirmation -> {
+                            SupportingText("检测到同型号设备，按一下实体按键确认身份。")
+                            Button(onClick = { onLearn(inspectionDevice, true) }, enabled = ready && profile != null) {
+                                Text("确认设备")
+                            }
+                        }
+                        !isConnected -> SupportingText("连接设备后可试按并录入按键。")
+                        else -> {
+                            if (inspectionDevice.transport == Transport.HID) {
+                                SupportingText("${inspectionSettings.mode.title()} · 已校准 ${inspectionSettings.bindings.size} 项")
+                                listOfNotNull(state.microStatus[inspectionDevice.id], state.usbButtonStatus[inspectionDevice.id],
+                                    state.gyroStatus[inspectionDevice.id]).forEach { SupportingText(it) }
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HardwareCaptureButton(
+                                    enabled = ready && profile != null,
+                                    capturing = capturing && captureDeviceId == inspectionDevice.id,
+                                    idleLabel = if (inspectionDiagram == null) "从此设备录入" else "录入按钮",
+                                ) { onLearn(inspectionDevice, false) }
+                                if (inspectionDevice.transport == Transport.HID && host != null) {
+                                    FilledTonalButton(onClick = { calibrating = inspectionDevice }, enabled = ready) {
+                                        Text("诊断与校准")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                EmptyPanel(if (state.devicesLoaded) "尚未连接设备" else "正在识别设备",
+                    "连接 TourBox 专用通道，或通过 USB 和系统蓝牙接入键盘、手柄。")
+            }
+            if (profile != null) quickStart()
+            else if (!state.accessibilityReady) {
+                FilledTonalButton(onClick = { onAccess(UiAccess.ACCESSIBILITY) },
+                    enabled = ready && !state.accessibility.waiting) { Text(state.accessibility.action) }
+            }
+        }
+        if (twoColumns) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = spacing) {
+                Column(Modifier.width(listWidth).verticalScroll(rememberScrollState()), verticalArrangement = spacing) {
+                    if (inspectionDevices.isNotEmpty()) {
+                        ManagementPanel(Modifier.selectableGroup()) { deviceGroups() }
+                    }
+                    connectionTools()
+                }
+                Column(Modifier.weight(1f).verticalScroll(detailScroll), verticalArrangement = spacing) { details() }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().verticalScroll(detailScroll), verticalArrangement = spacing) {
+                val connectFirst = connected.isEmpty() && pending.isEmpty() && selectedInspectionId == null
+                if (connectFirst) connectionTools()
+                details()
+                if (!connectFirst) connectionTools()
+            }
         }
     }
 }
 
 @Composable
+private fun DeviceGroup(
+    title: String,
+    devices: List<DeviceIdentity>,
+    selectedId: String?,
+    ready: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    if (devices.isEmpty()) return
+    val colors = MaterialTheme.colorScheme
+    Text("$title · ${devices.size}", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        devices.forEach { device ->
+            val selected = device.id == selectedId
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = if (selected) colors.primaryContainer else colors.surfaceContainer,
+                contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().testTag("inspectionDevice/${device.id}")
+                        .selectable(selected, enabled = ready, role = Role.RadioButton) { onSelect(device.id) }
+                        .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(device.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(device.transport.label(), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (selected) Icon(Icons.Outlined.CheckCircle, null, Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HidConnectionEntry(ready: Boolean) {
+    val context = LocalContext.current
+    var unavailable by remember { mutableStateOf(false) }
+    SectionTitle("键盘与手柄")
+    SupportingText("插入 USB 设备或在系统蓝牙中配对，连接后自动识别。")
+    TextButton(onClick = {
+        try {
+            context.startActivity(Intent(AndroidSettings.ACTION_BLUETOOTH_SETTINGS))
+            unavailable = false
+        } catch (_: ActivityNotFoundException) {
+            unavailable = true
+        }
+    }, enabled = ready) { Text("打开系统蓝牙") }
+    if (unavailable) ErrorMessage("请在系统设置中打开蓝牙并配对设备。")
+}
+
+@Composable
 private fun DeviceInspectionPanel(
     device: DeviceIdentity?,
-    devices: List<DeviceIdentity>,
     customTemplate: CustomDeviceTemplate?,
     model: TourBoxDiagramModel,
     pad: DeviceDiagram.Pad?,
@@ -328,10 +424,8 @@ private fun DeviceInspectionPanel(
     pressedKeys: Set<InputControl.Key>,
     hidSignal: UiHidSignal?,
     ready: Boolean,
-    hasProfile: Boolean,
-    onDeviceSelected: (String) -> Unit,
+    canEditTourBox: Boolean,
     onConfigureTourBox: (TourBoxControl) -> Unit,
-    onLearn: () -> Unit,
     floatingDiagramButton: @Composable () -> Unit,
     diagramPicker: @Composable (Boolean) -> Unit,
 ) {
@@ -343,22 +437,16 @@ private fun DeviceInspectionPanel(
                 model = model,
                 onModelPicker = onModelPicker,
                 pressed = pressedTourBox,
-                ready = ready,
-                hasProfile = hasProfile,
+                ready = ready && canEditTourBox,
+                hasProfile = canEditTourBox,
                 onConfigure = onConfigureTourBox,
                 floatingDiagramButton = floatingDiagramButton,
-                devicePicker = {
-                    DeviceInspectionPicker(devices, device, ready, onDeviceSelected)
-                },
             )
         }
         device != null && customTemplate != null -> {
             InspectionPanelScaffold(
                 title = "设备图",
                 device = device,
-                devices = devices,
-                ready = ready,
-                onDeviceSelected = onDeviceSelected,
                 diagramAspectRatio = customTemplate.aspectRatio,
                 floatingDiagramButton = floatingDiagramButton,
             ) { diagramModifier ->
@@ -378,9 +466,6 @@ private fun DeviceInspectionPanel(
                 InspectionPanelScaffold(
                     title = "设备图",
                     device = device,
-                    devices = devices,
-                    ready = ready,
-                    onDeviceSelected = onDeviceSelected,
                     diagramAspectRatio = rotation.ratio(legendViewport),
                     diagramPicker = diagramPicker,
                     floatingDiagramButton = floatingDiagramButton,
@@ -400,8 +485,7 @@ private fun DeviceInspectionPanel(
                     )
                 }
             } else {
-                GenericHidInspectionPanel(device, devices, ready, hasProfile, onDeviceSelected, onLearn, hidSignal,
-                    diagramPicker)
+                GenericHidInspectionPanel(device, hidSignal, diagramPicker)
             }
         }
         else -> EmptyPanel("暂无可展示的设备图", "连接设备后，这里会显示对应的检查图和型号信息。")
@@ -412,9 +496,6 @@ private fun DeviceInspectionPanel(
 private fun InspectionPanelScaffold(
     title: String,
     device: DeviceIdentity,
-    devices: List<DeviceIdentity>,
-    ready: Boolean,
-    onDeviceSelected: (String) -> Unit,
     selectedLabel: String? = null,
     diagramAspectRatio: Float? = null,
     diagramPicker: @Composable (Boolean) -> Unit = {},
@@ -427,7 +508,6 @@ private fun InspectionPanelScaffold(
         ManagementPanel {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                DeviceInspectionPicker(devices, device, ready, onDeviceSelected)
                 if (inlineDiagramPicker) diagramPicker(true)
             }
             val diagramArea = if (boundedHeight) Modifier.weight(1f, fill = false) else Modifier
@@ -491,96 +571,29 @@ private fun FloatingDeviceDiagramButton(
 }
 
 @Composable
-private fun DeviceInspectionPicker(
-    devices: List<DeviceIdentity>,
-    selected: DeviceIdentity,
-    enabled: Boolean,
-    onSelected: (String) -> Unit,
-) {
-    var expanded by remember(selected.id) { mutableStateOf(false) }
-    Box {
-        TextButton(
-            onClick = { expanded = true },
-            enabled = enabled && devices.size > 1,
-            modifier = Modifier.widthIn(max = 170.dp),
-        ) {
-            Text(selected.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            devices.forEach { device ->
-                DropdownMenuItem(
-                    text = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    onClick = {
-                        expanded = false
-                        onSelected(device.id)
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun GenericHidInspectionPanel(
     device: DeviceIdentity,
-    devices: List<DeviceIdentity>,
-    ready: Boolean,
-    hasProfile: Boolean,
-    onDeviceSelected: (String) -> Unit,
-    onLearn: () -> Unit,
     hidSignal: UiHidSignal?,
     diagramPicker: @Composable (Boolean) -> Unit,
 ) {
-    InspectionPanelScaffold("普通 HID 设备", device, devices, ready, onDeviceSelected,
+    InspectionPanelScaffold("普通 HID 设备", device,
+        selectedLabel = "${device.name} · ${device.transport.label()}",
         diagramPicker = diagramPicker) {
         Surface(
-            it.heightIn(min = 200.dp, max = 460.dp),
+            it.heightIn(min = 120.dp),
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Row(
+                Modifier.padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Keyboard, contentDescription = null, modifier = Modifier.size(48.dp))
-                Text("普通 HID 设备", style = MaterialTheme.typography.titleMedium)
-                SupportingText("设备外形各异，没有统一按键图。录入一个实体按键后即可查看和配置它。")
-                hidSignal?.let { SupportingText("最近输入 · ${it.key.label()}") }
-                HardwareCaptureButton(ready && hasProfile, false, idleLabel = "从此设备录入", onClick = onLearn)
+                Icon(Icons.Outlined.Keyboard, contentDescription = null, modifier = Modifier.size(40.dp))
+                SupportingText(hidSignal?.let { "最近输入 · ${it.key.label()}" }
+                    ?: "连接并确认设备后，可直接录入实体按键。")
             }
         }
-    }
-}
-
-@Composable
-private fun DeviceCard(
-    device: DeviceIdentity,
-    status: String,
-    enabled: Boolean,
-    confirm: Boolean = false,
-    capturing: Boolean = false,
-    onAction: (() -> Unit)? = null,
-    diagramPicker: @Composable () -> Unit = {},
-) {
-    ManagementPanel { corners ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val key = corners.child(RoundedCornerShape(12.dp))
-            Surface(modifier = key.modifier, shape = key.shape, color = MaterialTheme.colorScheme.surfaceVariant) {
-                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Keyboard, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Text(device.name, style = MaterialTheme.typography.titleMedium)
-                SupportingText("${device.transport.label()} · $status")
-            }
-        }
-        if (onAction != null) {
-            if (confirm) FilledTonalButton(onClick = onAction, enabled = enabled) { Text("确认设备") }
-            else HardwareCaptureButton(enabled, capturing, onClick = onAction)
-        }
-        diagramPicker()
     }
 }
 
@@ -622,11 +635,12 @@ private fun HidDiagramPicker(
     if (selected != null && showHint) SupportingText("切换连接模式后，按键需分别校准。")
 }
 
-private enum class SettingsTab(val title: String, val icon: ImageVector) {
-    GENERAL("常规", Icons.Outlined.Settings),
-    OPERATION("操作", Icons.Outlined.Tune),
-    CONFIGURATION("配置", Icons.Outlined.Folder),
-    DIAGNOSTICS("诊断", Icons.Outlined.MonitorHeart),
+private enum class SettingsTab(val title: String, val compact: String, val icon: ImageVector) {
+    SERVICES("服务与权限", "服务", Icons.Outlined.Settings),
+    OPERATION("操作与反馈", "操作", Icons.Outlined.Tune),
+    OVERLAYS("悬浮界面", "悬浮", Icons.Outlined.Visibility),
+    CONFIGURATION("配置与数据", "数据", Icons.Outlined.Folder),
+    DIAGNOSTICS("诊断与更新", "更新", Icons.Outlined.MonitorHeart),
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -636,11 +650,9 @@ internal fun SettingsPage(
     state: UiState,
     active: Profile?,
     ready: Boolean,
-    onProfile: (String) -> Unit,
     onResolveReminder: (PendingRule) -> Unit,
-    onCreateProfile: () -> Unit,
-    onShareProfile: () -> Unit,
     onPause: () -> Unit,
+    onCustomMotionEnabled: (Boolean) -> Unit,
     onAccess: (UiAccess) -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit,
@@ -648,18 +660,26 @@ internal fun SettingsPage(
     onFeedbackSettings: (ActionFeedbackSettings) -> Unit,
     onClearUsage: () -> Unit,
     onExportUsage: () -> Unit,
-    onUsageHeat: () -> Unit,
     onHaptics: (TourBoxWheel, TourBoxHapticSetting) -> Unit,
     planBarDevice: DeviceIdentity?,
     planBarPackage: String?,
     planBarPlans: List<MappingPlan>,
     onPlanBarSettings: (PlanBarSettings) -> Unit,
     updates: com.knj.keyweave.update.AppUpdateController,
-    onClose: () -> Unit = {},
+    pageStatus: @Composable () -> Unit = {},
 ) {
     val accessPanel: @Composable () -> Unit = {
         SettingsPanel {
-            SectionTitle("服务与权限")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    SectionTitle("映射服务")
+                    SupportingText(if (state.config.paused) "已暂停" else "无障碍 · ${state.accessibility.label}")
+                }
+                FilledTonalButton(onClick = onPause, enabled = ready) {
+                    Text(if (state.config.paused) "恢复映射" else "暂停映射")
+                }
+            }
+            HorizontalDivider()
             val description = when (state.accessibility) {
                 AccessibilityStatus.CONNECTING -> "开关已开启，正在等待系统连接。"
                 AccessibilityStatus.DISCONNECTED -> "开关已开启，服务尚未连接。请先检查后台限制，仍未恢复再重新开关服务。"
@@ -687,7 +707,6 @@ internal fun SettingsPage(
         }
     }
     val diagnosticPanel: @Composable () -> Unit = {
-        HidCalibrationPanel(host, state)
         CompatibilityMatrix(state, active)
         SettingsPanel {
             SectionTitle("最近一次输入")
@@ -706,35 +725,6 @@ internal fun SettingsPage(
             }
         }
     }
-    val profilePanel: @Composable () -> Unit = {
-        SettingsPanel {
-            SectionTitle("配置组")
-            SupportingText("切换配置组会同时切换所有设备、应用方案和自定义菜单。")
-            state.config.profiles.forEach { profile ->
-                val selected = active?.id == profile.id
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(profile.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        SupportingText("${profile.allRules.size} 条映射 · ${profile.pendingTasks.size} 条待处理")
-                    }
-                    if (selected) StatusLabel("当前配置组") else FilledTonalButton(onClick = { onProfile(profile.id) }, enabled = ready) {
-                        Text("启用")
-                    }
-                }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = onCreateProfile, enabled = ready) { Text("新建配置组") }
-                FilledTonalButton(onClick = onShareProfile, enabled = ready) { Text("方案管理与分享") }
-                FilledTonalButton(onClick = onPause, enabled = ready) {
-                    Text(if (state.config.paused) "恢复映射" else "暂停映射")
-                }
-            }
-        }
-    }
     val planBarPanel: @Composable () -> Unit = {
         val device = planBarDevice
         if (active != null && device != null && planBarPackage != null) {
@@ -745,7 +735,7 @@ internal fun SettingsPage(
         } else {
             SettingsPanel {
                 SectionTitle("方案栏")
-                SupportingText("请先在工作台选择设备和方案范围。")
+                SupportingText("请先在工作台选择设备和具体应用。")
                 SupportingText("方案栏设置按设备和应用范围分别保存。")
             }
         }
@@ -763,7 +753,7 @@ internal fun SettingsPage(
     val pendingPanel: @Composable () -> Unit = {
         active?.pendingTasks?.takeIf { it.isNotEmpty() }?.let { pending ->
             SettingsPanel {
-                SectionTitle("当前方案待处理")
+                SectionTitle("当前配置组待处理")
                 pending.forEachIndexed { index, rule ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(rule.label, style = MaterialTheme.typography.titleSmall)
@@ -777,49 +767,53 @@ internal fun SettingsPage(
         }
     }
 
-    var page by rememberSaveable { mutableStateOf(SettingsTab.GENERAL) }
+    var page by rememberSaveable { mutableStateOf(SettingsTab.SERVICES) }
     val pageStates = rememberSaveableStateHolder()
+    val update by updates.state.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val fontScale = LocalDensity.current.fontScale
         val wide = maxWidth >= 700.dp && maxWidth.value / fontScale >= 640f
+        val showTabIcons = maxWidth.value / fontScale >= 840f
         val inset = if (wide) 24.dp else 16.dp
         val spacing = Arrangement.spacedBy(16.dp)
         val gesturePanel = @Composable { GestureSettingsPanel(state.config.gestureSettings, ready, onGestureSettings) }
-        val feedbackPanel = @Composable {
-            ActionFeedbackSettingsPanel(state.config.feedbackSettings, ready, onFeedbackSettings,
-                onClearUsage, onExportUsage, onUsageHeat)
-        }
         val hapticsPanel = @Composable {
             TourBoxHapticsPanel(state.config.tourBoxHaptics, ready, state.hapticWriteFailed, onHaptics)
         }
         Column(Modifier.fillMaxSize()) {
+            WorkspacePageHeader(Page.SETTINGS)
+            pageStatus()
             PrimaryTabRow(selectedTabIndex = page.ordinal, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 SettingsTab.entries.forEach { item ->
                     Tab(
                         selected = page == item,
+                        modifier = Modifier.semantics { contentDescription = item.title },
                         onClick = { page = item },
                         selectedContentColor = MaterialTheme.colorScheme.primary,
                         unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ) {
                         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (wide) Icon(item.icon, null, Modifier.size(20.dp))
-                            Text(item.title, style = MaterialTheme.typography.titleSmall)
+                            if (showTabIcons) Icon(item.icon, null, Modifier.size(20.dp))
+                            val label = if (wide) item.title else item.compact
+                            if (item == SettingsTab.DIAGNOSTICS && update.manifest != null) {
+                                BadgedBox(badge = { Badge(Modifier.semantics { contentDescription = "有新版本" }) }) {
+                                    Text(label, style = MaterialTheme.typography.titleSmall)
+                                }
+                            } else Text(label, style = MaterialTheme.typography.titleSmall)
                         }
                     }
                 }
             }
             pageStates.SaveableStateProvider("${page.name}:${active?.id}:${planBarDevice?.id}:$planBarPackage") {
+                val scroll = rememberScrollState()
                 Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
                         .padding(horizontal = inset, vertical = 16.dp),
                     verticalArrangement = spacing,
                 ) {
                     when (page) {
-                        SettingsTab.GENERAL -> {
-                            UpdatePanel(updates)
-                            accessPanel()
-                        }
+                        SettingsTab.SERVICES -> accessPanel()
                         SettingsTab.OPERATION -> {
                             if (wide) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = spacing) {
@@ -830,22 +824,30 @@ internal fun SettingsPage(
                                 gesturePanel()
                                 hapticsPanel()
                             }
-                            feedbackPanel()
+                            if (state.config.customDevices.isNotEmpty()) {
+                                SettingsPanel {
+                                    PlanBarSwitch("自定义设备动效", state.config.customDeviceMotion.enabled,
+                                        ready, onCustomMotionEnabled)
+                                }
+                            }
+                            ActionFeedbackSettingsPanel(state.config.feedbackSettings, ready, onFeedbackSettings)
+                        }
+                        SettingsTab.OVERLAYS -> {
                             planBarPanel()
+                            FloatingDiagramSettings(host, state, planBarDevice, ready, onAccess)
                         }
                         SettingsTab.CONFIGURATION -> {
-                            profilePanel()
                             pendingPanel()
                             configPanel()
+                            UsageSettingsPanel(state.config.feedbackSettings, ready, onFeedbackSettings,
+                                onClearUsage, onExportUsage)
                         }
-                        SettingsTab.DIAGNOSTICS -> diagnosticPanel()
+                        SettingsTab.DIAGNOSTICS -> {
+                            UpdatePanel(updates)
+                            diagnosticPanel()
+                        }
                     }
                 }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 12.dp),
-                horizontalArrangement = Arrangement.End) {
-                Button(onClick = onClose, enabled = ready) { Text("完成") }
             }
         }
     }
@@ -957,13 +959,54 @@ private fun CompatibilityMatrix(state: UiState, active: Profile?) {
 }
 
 @Composable
+private fun savedDiagramModel(device: DeviceIdentity): TourBoxDiagramModel {
+    val context = LocalContext.current
+    return remember(context, device) {
+        val saved = context.getSharedPreferences("tourbox_diagram_models", Context.MODE_PRIVATE).getString(device.id, null)
+        TourBoxDiagramModel.entries.firstOrNull { it.name == saved }
+            ?: TourBoxDiagramModel.detectedFromName(device.name) ?: TourBoxDiagramModel.ELITE
+    }
+}
+
+@Composable
+private fun FloatingDiagramSettings(
+    host: UiHost,
+    state: UiState,
+    device: DeviceIdentity?,
+    ready: Boolean,
+    onAccess: (UiAccess) -> Unit,
+) {
+    val diagram = when {
+        device == null -> null
+        device.transport != Transport.HID -> DeviceDiagram.TourBox(savedDiagramModel(device))
+        else -> state.config.customDevices.firstOrNull { device.id in it.boundDeviceIds }
+            ?.let { DeviceDiagram.Custom(it) } ?: state.config.padDiagram(device)
+    }
+    SettingsPanel {
+        SectionTitle("悬浮设备图")
+        if (device == null || diagram == null) {
+            SupportingText("请在工作台选择带设备图的设备，或在「设备与连接」中为键盘、手柄指定设备图。")
+        } else {
+            SupportingText("${device.name} · ${diagram.title}")
+            FloatingDeviceDiagramButton(
+                diagram = diagram,
+                visibleDiagramKey = state.visibleDiagramKey,
+                visibleDiagramDeviceId = state.visibleDiagramDeviceId,
+                deviceId = device.id,
+                enabled = ready,
+                accessibilityReady = state.accessibilityReady,
+                onToggle = { host.toggleDeviceDiagram(diagram, device) },
+                onRequestAccessibility = { onAccess(UiAccess.ACCESSIBILITY) },
+            )
+        }
+    }
+}
+
+@Composable
 private fun ActionFeedbackSettingsPanel(
     settings: ActionFeedbackSettings,
     ready: Boolean,
     onChanged: (ActionFeedbackSettings) -> Unit,
-    onClearUsage: () -> Unit,
-    onExportUsage: () -> Unit,
-    onUsageHeat: () -> Unit,
 ) {
     var duration by rememberSaveable(settings.durationMs) { mutableStateOf(settings.durationMs.toFloat()) }
     val previewText = buildList {
@@ -971,8 +1014,8 @@ private fun ActionFeedbackSettingsPanel(
         if (settings.showShortcut) add("Ctrl + B")
     }.joinToString(" · ")
     SettingsPanel {
-        SectionTitle("操作提示与使用统计")
-        SupportingText("提示显示在绘画区域右上角，采用键织当前主题并允许手写笔和触控穿透。")
+        SectionTitle("操作提示")
+        SupportingText("执行结果显示在右上角，手写笔和触控可穿透提示。")
         Surface(
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1002,16 +1045,44 @@ private fun ActionFeedbackSettingsPanel(
             steps = 45,
             enabled = ready,
         )
-        HorizontalDivider()
+    }
+}
+
+@Composable
+private fun UsageSettingsPanel(
+    settings: ActionFeedbackSettings,
+    ready: Boolean,
+    onChanged: (ActionFeedbackSettings) -> Unit,
+    onClearUsage: () -> Unit,
+    onExportUsage: () -> Unit,
+) {
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    SettingsPanel {
+        SectionTitle("使用统计")
         PlanBarSwitch("记录本地使用统计", settings.statisticsEnabled, ready) {
             onChanged(settings.copy(statisticsEnabled = it))
         }
         SupportingText("仅记录设备、控件、动作和执行结果，不记录输入文本、按键序列或触屏轨迹。")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onUsageHeat, enabled = ready && settings.statisticsEnabled) { Text("打开使用热力") }
-            TextButton(onClick = onExportUsage, enabled = ready && settings.statisticsEnabled) { Text("导出统计") }
-            TextButton(onClick = onClearUsage, enabled = ready) { Text("清空统计") }
+            TextButton(onClick = onExportUsage, enabled = ready) { Text("导出统计") }
+            TextButton(onClick = { confirmClear = true }, enabled = ready) {
+                Text("清空统计", color = MaterialTheme.colorScheme.error)
+            }
         }
+    }
+    if (confirmClear) {
+        KeyWeaveAlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = "清空使用统计？",
+            text = { Text("本机保存的使用记录将全部删除，清空后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    onClearUsage()
+                }, enabled = ready) { Text("确认清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+        )
     }
 }
 
@@ -1024,17 +1095,14 @@ internal fun PlanBarSettingsPanel(
 ) {
     val byId = plans.associateBy { it.id }
     val ids = byId.keys.toList()
-    val draftSaver = remember {
+    val draftSaver = remember(ids) {
         Saver<PlanBarSettings, String>(
             save = { Json.encodeToString(it) },
-            restore = { Json.decodeFromString<PlanBarSettings>(it) },
+            restore = { Json.decodeFromString<PlanBarSettings>(it).withPlanIds(ids) },
         )
     }
     var draft by rememberSaveable(settings, ids, stateSaver = draftSaver) {
-        mutableStateOf(settings.copy(
-            order = (settings.order + ids).distinct().filter { it in byId },
-            hidden = settings.hidden.intersect(byId.keys),
-        ))
+        mutableStateOf(settings.withPlanIds(ids))
     }
     SettingsSecondaryPanel("方案栏", "为当前设备和应用范围配置触摸切换") {
         var advanced by rememberSaveable { mutableStateOf(false) }

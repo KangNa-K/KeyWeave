@@ -16,8 +16,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,6 +87,12 @@ internal fun List<RuleRow>.bindingPreview(menus: List<ActionMenu> = emptyList())
 
 private fun keycapLabel(code: Int) = if (code == KeyEvent.KEYCODE_SPACE) "Space" else keyLabel(code)
 
+private val compactKeyMinWidth = 24.dp
+private val compactKeyInset = 6.dp
+
+@Composable
+private fun compactKeyType() = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+
 @Composable
 internal fun Keycap(
     code: Int,
@@ -90,28 +101,28 @@ internal fun Keycap(
     accent: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(if (compact) 6.dp else 8.dp)
+    val shape = RoundedCornerShape(6.dp)
     val fill = when {
         selected -> colors.primary
         accent -> colors.surfaceContainer
-        else -> colors.surfaceContainerHigh
+        else -> colors.surfaceContainerLow
     }
     val ink = when {
         selected -> colors.onPrimary
         accent -> colors.onPrimaryContainer
         else -> colors.onSurface
     }
-    val edge = if (selected || accent) colors.primary.copy(alpha = .32f) else colors.outline.copy(alpha = .25f)
+    val edge = if (selected || accent) colors.primary.copy(alpha = .56f) else colors.outline.copy(alpha = .4f)
     Box(
-        Modifier.background(edge, shape).padding(bottom = 2.dp)
+        Modifier.background(edge, shape).padding(bottom = if (compact) 1.dp else 2.dp)
             .background(fill, shape).border(1.dp, edge, shape)
-            .widthIn(min = if (compact) 24.dp else 38.dp)
-            .heightIn(min = if (compact) 23.dp else 36.dp)
-            .padding(horizontal = if (compact) 7.dp else 11.dp, vertical = 2.dp),
+            .widthIn(min = if (compact) compactKeyMinWidth else 38.dp)
+            .heightIn(min = if (compact) 22.dp else 36.dp)
+            .padding(horizontal = if (compact) compactKeyInset else 11.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(keycapLabel(code), color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium)
+            style = if (compact) compactKeyType() else MaterialTheme.typography.titleSmall)
     }
 }
 
@@ -162,20 +173,28 @@ internal fun CompactBinding(preview: BindingPreview, accent: Boolean, color: Col
     val output = row.displayAction
     val gesture = row.rule.trigger.gesture.takeIf { it != TriggerGesture.PRESS }?.label()
     val type = MaterialTheme.typography.labelMedium
+    val colors = MaterialTheme.colorScheme
+    val inherited = row.inherited || (!row.rule.enabled && row.fallback != null)
+    val disabled = !row.displayRule.enabled
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         val prefix = listOfNotNull(direction, gesture).joinToString(" ")
         if (prefix.isNotEmpty()) Text(prefix, style = type, color = color, maxLines = 1)
+        if (disabled || inherited) {
+            Icon(if (disabled) Icons.Outlined.Block else Icons.Outlined.Public,
+                row.bindingStatus, Modifier.size(14.dp), tint = color)
+        }
         BoxWithConstraints(Modifier.weight(1f, fill = false)) {
             val keys = (output as? OutputAction.KeyStroke)?.keys
-            val status = row.bindingStatus
             val measurer = rememberTextMeasurer()
             val density = LocalDensity.current
+            val keyType = compactKeyType()
             val fits = row.displayRule.sendMode == SendMode.STANDARD && !keys.isNullOrEmpty() && output.source == null &&
-                (output.mode == KeyMode.TAP || output.mode == KeyMode.KEYBOARD) && status == null &&
+                (output.mode == KeyMode.TAP || output.mode == KeyMode.KEYBOARD) && !disabled &&
                 with(density) {
                     keys.sumOf { code ->
-                        maxOf(24.dp.roundToPx(), measurer.measure(keycapLabel(code), type).size.width + 14.dp.roundToPx())
-                    } + (keys.size - 1) * (measurer.measure("+", type).size.width + 8.dp.roundToPx()) <= constraints.maxWidth
+                        maxOf(compactKeyMinWidth.roundToPx(),
+                            measurer.measure(keycapLabel(code), keyType).size.width + 2 * compactKeyInset.roundToPx())
+                    } + (keys.size - 1) * (measurer.measure("+", type).size.width + 2 * 4.dp.roundToPx()) <= constraints.maxWidth
                 }
             if (fits) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -187,15 +206,20 @@ internal fun CompactBinding(preview: BindingPreview, accent: Boolean, color: Col
             } else {
                 val source = (output as? OutputAction.KeyStroke)?.source
                 val summary = if (row.displayRule.sendMode != SendMode.STANDARD) {
-                    listOfNotNull(status, row.displayRule.outputLabel(LocalMenus.current)).joinToString(" · ")
+                    row.displayRule.outputLabel(LocalMenus.current)
                 } else if (source != null) {
                     val mode = output.mode.takeUnless { it == KeyMode.TAP || it == KeyMode.KEYBOARD }?.label()
-                    listOfNotNull(source.name, mode, status).joinToString(" · ")
-                } else listOfNotNull(status, output.label(LocalMenus.current)).joinToString(" · ")
-                Text(summary, style = type, color = color, fontWeight = FontWeight.Medium,
+                    listOfNotNull(source.name, mode).joinToString(" · ")
+                } else output.label(LocalMenus.current)
+                Text(summary, style = type, color = if (disabled) colors.onSurfaceVariant else color,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (preview.additional > 0) Text("+${preview.additional}", style = type, color = color, maxLines = 1)
+        if (preview.additional > 0) {
+            val fill = if (accent) colors.surfaceContainer else colors.surfaceContainerHigh
+            Text("+${preview.additional}", Modifier.background(fill, RoundedCornerShape(6.dp)).padding(horizontal = 4.dp),
+                style = type, color = color, maxLines = 1)
+        }
     }
 }

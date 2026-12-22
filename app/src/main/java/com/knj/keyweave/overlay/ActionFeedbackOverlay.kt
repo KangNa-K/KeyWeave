@@ -10,14 +10,22 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
@@ -110,14 +118,19 @@ internal class ActionFeedbackOverlay(
 
     @androidx.compose.runtime.Composable
     private fun Content() {
-        AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(animationSpec = tween(180))) {
+        AnimatedVisibility(visible, enter = fadeIn(tween(100)), exit = fadeOut(tween(150))) {
+            val colors = MaterialTheme.colorScheme
             Surface(
                 shape = MaterialTheme.shapes.medium,
-                color = if (successful) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.errorContainer,
-                contentColor = if (successful) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onErrorContainer,
-                shadowElevation = 6.dp,
+                color = if (successful) colors.surfaceContainer else colors.errorContainer,
+                contentColor = if (successful) colors.onSurface else colors.onErrorContainer,
+                border = BorderStroke(1.dp, if (successful) colors.outlineVariant else colors.error.copy(alpha = .4f)),
+                shadowElevation = 3.dp,
             ) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(if (successful) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                        null, Modifier.size(18.dp), tint = if (successful) colors.tertiary else colors.onErrorContainer)
                     Text(
                         message,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),

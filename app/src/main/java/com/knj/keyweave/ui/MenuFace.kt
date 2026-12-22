@@ -2,6 +2,7 @@ package com.knj.keyweave.ui
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -14,9 +15,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -98,10 +102,10 @@ internal fun menuIcon(icon: String): ImageVector = menuIcons[icon] ?: when (icon
     "CANVAS_ADJUST", "IMAGE_SIZE", "CANVAS_SIZE", "CROP" -> Icons.Outlined.Crop
     "CANVAS_STAMP" -> Icons.Outlined.ContentPaste
     "COLOR_SETTINGS" -> Icons.Outlined.Palette
-    "NEW_FILE", "NEW_LAYER" -> Icons.Outlined.NoteAdd
+    "NEW_FILE", "NEW_LAYER" -> Icons.AutoMirrored.Outlined.NoteAdd
     "LAYER_GROUP", "LAYER_PROPERTIES" -> Icons.Outlined.Layers
     "RESTORE", "HISTORY" -> Icons.Outlined.History
-    "ROTATE_CANVAS", "ROTATE_90", "ROTATE_180" -> Icons.Outlined.RotateRight
+    "ROTATE_CANVAS", "ROTATE_90", "ROTATE_180" -> Icons.AutoMirrored.Outlined.RotateRight
     "EXPORT_IMAGE", "COMIC_EXPORT", "VECTOR_EXPORT", "SHARE" -> Icons.Outlined.Share
     "SMARTPHONE" -> Icons.Outlined.Smartphone
     "MODIFIER_KEYS" -> Icons.Outlined.Keyboard
@@ -136,7 +140,7 @@ internal fun MenuFace(
             selectedSlot, wheelSelection,
         )
     } else {
-        MenuList(menu, editing, onEntry, modifier, onClose, onDrag)
+        MenuList(menu, editing, onEntry, modifier, onClose, onDrag, selectedSlot.takeIf { editing })
     }
 }
 
@@ -148,6 +152,7 @@ private fun MenuList(
     modifier: Modifier,
     onClose: () -> Unit,
     onDrag: (Offset) -> Unit,
+    selectedIndex: Int?,
 ) {
     val drag by rememberUpdatedState(onDrag)
     val colors = MaterialTheme.colorScheme
@@ -155,7 +160,8 @@ private fun MenuList(
     val corners = rememberNestedCorners(shape)
     Surface(
         modifier.then(corners.modifier), shape = shape, color = colors.surfaceContainer,
-        shadowElevation = 3.dp,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        shadowElevation = if (editing) 1.dp else 3.dp,
     ) {
         Column {
             Row(
@@ -163,7 +169,7 @@ private fun MenuList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    menu.name,
+                    if (editing) "列表 · ${menu.name}" else menu.name,
                     Modifier.weight(1f).then(
                         if (editing) Modifier else Modifier.pointerInput(Unit) {
                             detectDragGestures { change, delta ->
@@ -180,14 +186,19 @@ private fun MenuList(
                     IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "关闭") }
                 }
             }
+            HorizontalDivider(Modifier.padding(horizontal = 12.dp))
             Column(
                 Modifier.heightIn(max = 384.dp).verticalScroll(rememberScrollState())
                     .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
             ) {
-                menu.items.forEach { entry ->
-                    MenuRow(corners, entry, editing || entry.available) { onEntry(entry, null) }
+                menu.items.forEachIndexed { index, entry ->
+                    key(entry.id) {
+                        MenuRow(corners, entry, selectedIndex == null && (editing || entry.available), selectedIndex == index) {
+                            onEntry(entry, null)
+                        }
+                    }
                 }
-                if (editing) {
+                if (editing && selectedIndex == null) {
                     MenuRow(corners, null, true) { onEntry(null, null) }
                 } else if (menu.items.isEmpty()) {
                     Text("暂无条目", Modifier.padding(14.dp), color = colors.onSurfaceVariant)
@@ -198,30 +209,37 @@ private fun MenuList(
 }
 
 @Composable
-private fun MenuRow(corners: NestedCorners, entry: MenuEntry?, enabled: Boolean, onClick: () -> Unit) {
+private fun MenuRow(
+    corners: NestedCorners, entry: MenuEntry?, enabled: Boolean, active: Boolean = false, onClick: () -> Unit,
+) {
     val child = corners.child(MaterialTheme.shapes.medium)
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
+    val highlighted = pressed || active
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().then(child.modifier).clip(child.shape)
-            .background(if (pressed) colors.primaryContainer else colors.surfaceContainer)
+            .background(if (highlighted) colors.primaryContainer else colors.surfaceContainer)
+            .semantics { selected = active }
             .clickable(interactions, indication = null, enabled = enabled, onClick = onClick)
-            .alpha(if (entry?.available == false && !pressed) .5f else 1f)
+            .alpha(if (entry?.available == false && !highlighted) .5f else 1f)
             .padding(horizontal = 10.dp).heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Icon(entry?.image ?: Icons.Outlined.Add, null, Modifier.size(18.dp),
+            tint = if (highlighted || entry == null) colors.primary else colors.onSurfaceVariant)
         Text(
             entry?.name ?: "添加条目", Modifier.weight(1f),
-            color = if (pressed) colors.onPrimaryContainer else if (entry == null) colors.primary else colors.onSurface,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (highlighted) colors.onPrimaryContainer else if (entry == null) colors.primary else colors.onSurface,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         entry?.let { it.action?.label() ?: "待配置" }?.let { summary ->
             Text(
                 summary, Modifier.weight(1f), textAlign = TextAlign.End,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (pressed) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                color = if (highlighted) colors.onPrimaryContainer else colors.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -310,8 +328,8 @@ private fun MenuWheel(
         val inner = (radial.neutralRadius + radial.outerBandStart) / 2f
         Spacer(Modifier.size(diameter).shadow(3.dp, CircleShape).drawWithCache {
             val radius = size.minDimension / 2f
-            val halfGap = minOf(1.5.dp.toPx(), radius * .015f)
-            val corner = minOf(9.dp.toPx(), radius * .08f)
+            val halfGap = minOf(1.dp.toPx(), radius * .012f)
+            val corner = minOf(7.dp.toPx(), radius * .06f)
             val hub = radius * radial.neutralRadius
             val boundary = radius * radial.outerBandStart
             fun ring(count: Int, sweep: Float, from: Float, to: Float) = List(count) { index ->
@@ -324,7 +342,7 @@ private fun MenuWheel(
                 drawCircle(colors.outlineVariant)
                 sectors.forEachIndexed { index, path ->
                     drawPath(path, when {
-                        index == shownCandidate -> colors.primaryContainer
+                        index == shownCandidate -> colors.primary
                         entries[group * 8 + index] == null -> colors.surfaceContainerHigh
                         else -> colors.surfaceContainer
                     })
@@ -362,7 +380,11 @@ private fun MenuWheel(
                 repeat(8) { index ->
                     val entry = entries[page * 8 + index]
                     val highlighted = shownCandidate == index && page == group
-                    val tint = if (entry?.available == true) colors.onSurface else colors.onSurfaceVariant.copy(alpha = .5f)
+                    val tint = when {
+                        entry?.available == true -> colors.onSurface
+                        entry == null -> colors.onSurfaceVariant.copy(alpha = .56f)
+                        else -> colors.onSurfaceVariant.copy(alpha = .75f)
+                    }
                     Column(
                         position(index, radial.sectorDegrees, outer).widthIn(max = diameter * .2f)
                             .semantics(mergeDescendants = true) {
@@ -375,10 +397,10 @@ private fun MenuWheel(
                     ) {
                         if (entry != null || editing) {
                             Icon(entry?.image ?: Icons.Outlined.Add, if (entry == null) "添加条目" else null,
-                                Modifier.size(minOf(24.dp, diameter * .075f)), if (highlighted) colors.primary else tint)
+                                Modifier.size(minOf(24.dp, diameter * .075f)), if (highlighted) colors.onPrimary else tint)
                         }
                         if (entry != null) {
-                            Text(entry.name, color = if (highlighted) colors.onPrimaryContainer else tint,
+                            Text(entry.name, color = if (highlighted) colors.onPrimary else tint,
                                 style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }

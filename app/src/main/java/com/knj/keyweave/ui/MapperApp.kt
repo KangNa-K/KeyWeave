@@ -10,7 +10,11 @@ import com.knj.keyweave.model.calibratePadControl
 import android.animation.ValueAnimator
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.platform.testTag
+import com.knj.keyweave.model.UsageAggregate
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,6 +79,7 @@ import com.knj.keyweave.model.allRules
 import com.knj.keyweave.model.plansFor
 import com.knj.keyweave.model.savePlan
 import com.knj.keyweave.model.selectPlan
+import com.knj.keyweave.model.withPlanIds
 import com.knj.keyweave.model.Rule
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
@@ -97,8 +102,6 @@ import kotlinx.coroutines.withContext
 internal val LocalPresetApps = androidx.compose.runtime.compositionLocalOf<List<PresetApp>> { emptyList() }
 internal val LocalPresetConfig = androidx.compose.runtime.compositionLocalOf { MappingConfig() }
 
-private enum class Page { MAPPINGS, DEVICES, USAGE, CUSTOM_DEVICE }
-private enum class WorkspaceDialog { MENUS, SETTINGS, PRESETS, PLANS, GROUPS }
 private const val TOURBOX_FILTER = "workbench/tourbox"
 private const val RECENT_DEVICE = "recent_device"
 private const val REMOVED_DEVICES = "removed_device_ids"
@@ -110,13 +113,25 @@ private data class Operation(
     val mappingCapture: Boolean,
 )
 private data class Confirmation(val title: String, val message: String, val button: String, val action: () -> Unit)
+private data class PendingNavigation(
+    val preserveStatisticsOrigin: Boolean,
+    val action: () -> Unit,
+)
 private data class AppRequest(val onPicked: (UiApp) -> Unit)
+private data class StatisticsOrigin(
+    val page: Page,
+    val deviceRecord: String?,
+    val genericTourBox: Boolean,
+    val appScope: String?,
+    val overviewId: String?,
+    val control: TourBoxControl?,
+    val prefix: TourBoxControl?,
+) : java.io.Serializable
 
 @Composable
 fun MapperApp(
     host: UiHost,
     tourBoxLaunchRequest: Int = 1,
-    showingRecents: Boolean = false,
 ) {
     KeyWeaveManagementTheme {
         val state by host.state.collectAsState()
@@ -137,10 +152,7 @@ fun MapperApp(
             LocalPresetApps provides catalog,
             LocalPresetConfig provides state.config,
         ) {
-            MapperWorkspace(host, tourBoxLaunchRequest, state, profile, catalogError)
-        }
-        if (showingRecents && !LocalWindowInfo.current.isWindowFocused && ValueAnimator.areAnimatorsEnabled()) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+            MapperWorkspace(host, remember { tourBoxLaunchRequest }, state, profile, catalogError)
         }
     }
 }
@@ -149,8 +161,13 @@ fun MapperApp(
 @Composable
 private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiState, profile: Profile?, catalogError: String?) {
     var page by rememberSaveable { mutableStateOf(Page.MAPPINGS) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val pageState = rememberSaveableStateHolder()
+    // Keep the current editor's origin until finishEditor restores the previous statistics view.
+    val (statisticsOrigin, setStatisticsOrigin) = rememberSaveable { mutableStateOf<StatisticsOrigin?>(null) }
+    var initialCustomControl by rememberSaveable { mutableStateOf<String?>(null) }
     var usageHeatOpen by rememberSaveable(profile?.id) { mutableStateOf(false) }
-    var workspaceDialog by rememberSaveable { mutableStateOf<WorkspaceDialog?>(null) }
+    var planManagerOpen by rememberSaveable { mutableStateOf(false) }
     var gyroSetupOpen by rememberSaveable(profile?.id) { mutableStateOf(false) }
     var gyroMenuId by rememberSaveable(profile?.id) { mutableStateOf<String?>(null) }
     var selectedDeviceRecord by rememberSaveable { mutableStateOf<String?>(null) }
@@ -171,7 +188,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     var apps by remember { mutableStateOf<List<UiApp>>(emptyList()) }
     var appRequest by remember { mutableStateOf<AppRequest?>(null) }
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
-    var continueAfterEditing by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var continueAfterEditing by remember { mutableStateOf<PendingNavigation?>(null) }
     var tuningWheel by rememberSaveable { mutableStateOf<TourBoxWheel?>(null) }
     var preview by remember { mutableStateOf<UiImportPreview?>(null) }
     var profileDialog by rememberSaveable { mutableStateOf(false) }
@@ -184,6 +201,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     val coroutine = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val browserState = rememberSaveableStateHolder()
+    val allMappingsKey = "allMappings/${profile?.id}"
     val context = LocalContext.current.applicationContext
     val startupPreferences = remember(context) {
         context.getSharedPreferences("mapper_workspace", android.content.Context.MODE_PRIVATE)
@@ -265,26 +283,16 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         state.pressedTourBoxControls.mapNotNull(InputControl.TourBox::knownControl).toSet()
     } else emptySet()
     var liveTourBoxPress by remember { mutableStateOf<TourBoxPress?>(null) }
-    val windowInfo = LocalWindowInfo.current
+    val drawerVisible = drawer.isShowing
     val launcherBlockedByInteraction = draft != null || selectedRule != null || operation != null || confirmation != null ||
         appRequest != null || tuningWheel != null || modelPicker || tourBoxConnectionOpen ||
         continueAfterEditing != null || preview != null || profileDialog || planDialog != null ||
-        keyboardConversion != null || workspaceDialog != null
+        keyboardConversion != null || planManagerOpen || drawerVisible
     val awaitingStartup = !startupResolved && !launcherBlockedByInteraction
     val idleMappings = !awaitingStartup && page == Page.MAPPINGS && !launcherBlockedByInteraction
     val visibleTourBoxWorkbench = idleMappings && activeFilter == TOURBOX_FILTER
-    val observeTourBox = windowInfo.isWindowFocused && visibleTourBoxWorkbench && viewingConnectedTourBox
-    var handledTourBoxLaunch by remember { mutableStateOf(0) }
-    if (handledTourBoxLaunch != tourBoxLaunchRequest) {
-        handledTourBoxLaunch = tourBoxLaunchRequest
-        // Reset before composing the intro so it measures the overview in the same frame.
-        if (draft == null && selectedRule == null) {
-            tourBoxControl = null
-            tourBoxPrefix = null
-        }
-    }
-    // Give each foreground launch fresh panel and scroll state before choosing the intro's position.
-    val tourBoxWorkbenchSession = remember(tourBoxLaunchRequest) { Any() }
+    val observeTourBox = !usageHeatOpen && visibleTourBoxWorkbench && viewingConnectedTourBox &&
+        LocalWindowInfo.current.isWindowFocused
     // Animate the mounted diagram with its existing responsive size and rotation.
     val intro = if (startupResolved && state.devicesLoaded && tourBoxLaunchRequest != 0) {
         remember(tourBoxLaunchRequest) {
@@ -304,6 +312,8 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     val showInlineIntro = activeIntro != null
 
     fun showDevice(device: DeviceIdentity?, showTourBox: Boolean = false) {
+        // Leaving the all-device search ends that search, but visiting another page preserves it.
+        if (activeFilter == null && (device != null || showTourBox)) browserState.removeState(allMappingsKey)
         selectedOverviewId = null
         selectedDeviceRecord = device?.let(::encodeRecentDevice)
         genericTourBox = showTourBox && device == null
@@ -330,7 +340,8 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         }
         startupResolved = true
     }
-    LaunchedEffect(selectedDeviceRecord, page, startupResolved) {
+    LaunchedEffect(selectedDeviceRecord, page, startupResolved, statisticsOrigin) {
+        if (statisticsOrigin != null) return@LaunchedEffect
         val current = selectedDeviceRecord
         if (startupResolved && page == Page.MAPPINGS && current != null && current != recentDeviceRecord) {
             startupPreferences.edit().putString(RECENT_DEVICE, current).apply()
@@ -395,28 +406,33 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
 
     fun notify(message: String) { coroutine.launch { snackbar.showSnackbar(message) } }
 
-    fun discard() {
+    fun discard(preserveStatisticsOrigin: Boolean = false) {
         draft = null
+        if (!preserveStatisticsOrigin) setStatisticsOrigin(null)
         edited = false
         error = null
     }
 
-    fun saveDraft(editing: MappingDraft, onSaved: () -> Unit = {}) {
+    fun saveDraft(
+        editing: MappingDraft,
+        onSaved: () -> Unit = {},
+        preserveStatisticsOrigin: Boolean = statisticsOrigin != null,
+    ) {
         run("正在保存映射", onSuccess = onSaved) {
             host.updateConfig { editing.saveTo(it) }
             appScope = editing.packageName
-            discard()
+            discard(preserveStatisticsOrigin)
             selectedRule = null
             notify("映射已保存")
         }
     }
 
-    fun navigate(action: () -> Unit) {
+    fun navigate(preserveStatisticsOrigin: Boolean = false, action: () -> Unit) {
         if (operation != null) return
         if (edited) {
-            continueAfterEditing = action
+            continueAfterEditing = PendingNavigation(preserveStatisticsOrigin, action)
         } else {
-            discard()
+            discard(preserveStatisticsOrigin)
             action()
         }
     }
@@ -438,7 +454,8 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         notify("已从历史设备中移除")
     }
 
-    fun edit(value: MappingDraft) {
+    fun edit(value: MappingDraft, origin: StatisticsOrigin? = statisticsOrigin) {
+        setStatisticsOrigin(origin)
         selectedRule = null
         draft = value
         edited = false
@@ -508,9 +525,9 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     fun switchProfile(id: String) {
         if (id == profile?.id) return
         navigate {
-            run("正在切换方案") {
+            run("正在切换配置组") {
                 host.updateConfig { current ->
-                    check(current.profiles.any { it.id == id }) { "此方案已不存在。" }
+                    check(current.profiles.any { it.id == id }) { "此配置组已不存在。" }
                     current.copy(activeProfileId = id)
                 }
                 selectedRule = null
@@ -559,6 +576,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         val trigger = Trigger(learned.control, tourBoxPrefix = combination, gesture = gesture).normalized()
         val row = current.mappingRows(appScope, learned.device).firstOrNull { it.rule.trigger.normalized() == trigger }
         if (activeFilter != null || learned.device.transport != Transport.HID) showDevice(learned.device)
+        if (learned.device.transport == Transport.HID) selectedOverviewId = learned.device.padEntry(trigger).id
         page = Page.MAPPINGS
         when {
             row?.inherited == true -> {
@@ -638,7 +656,8 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         }
     }
 
-    fun openCustomEditor(template: CustomDeviceTemplate) {
+    fun openCustomEditor(template: CustomDeviceTemplate, controlId: String? = null) {
+        initialCustomControl = controlId
         customEditorOrigin = page
         customEditorTemplate = template
         page = Page.CUSTOM_DEVICE
@@ -659,23 +678,72 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         }
     }
 
-    BackHandler(enabled = operation == null &&
-        (draft != null || selectedRule != null || selectedOverviewId != null || page != Page.MAPPINGS)) {
+    fun navigateTo(target: Page) {
+        navigate {
+            error = null
+            selectedRule = null
+            usageHeatOpen = false
+            page = target
+        }
+    }
+
+    val statisticsDevices = (availableDevices + profile?.devices.orEmpty()).distinctBy { it.id }
+    fun editStatistic(record: UsageAggregate) {
+        val device = statisticsDevices.firstOrNull { it.id == record.deviceId }
+        val rule = profile?.rules?.find { it.id == record.ruleId && it.deviceId == record.deviceId }
+        if (profile == null || profile.id != record.profileId || device == null || rule == null) {
+            error = "这条记录对应的设备或映射已不在当前配置中。"
+            return
+        }
+        navigate {
+            val origin = StatisticsOrigin(
+                page, selectedDeviceRecord, genericTourBox, appScope, selectedOverviewId, tourBoxControl, tourBoxPrefix,
+            )
+            usageHeatOpen = false
+            // A temporary editor must keep the all-device search and the heat page's original cache key.
+            selectedDeviceRecord = encodeRecentDevice(device)
+            genericTourBox = false
+            appScope = rule.packageName
+            selectTourBox((rule.trigger.control as? InputControl.TourBox)?.knownControl(),
+                rule.trigger.tourBoxPrefix?.knownControl())
+            selectedOverviewId = if (device.transport == Transport.HID) device.padEntry(rule.trigger).id else null
+            page = Page.MAPPINGS
+            edit(MappingDraft.from(profile.id, rule, menus = profile.menus), origin)
+        }
+    }
+
+    fun finishEditor() {
+        selectedRule = null
+        statisticsOrigin?.let { origin ->
+            selectedDeviceRecord = origin.deviceRecord
+            genericTourBox = origin.genericTourBox
+            appScope = origin.appScope
+            selectedOverviewId = origin.overviewId
+            selectTourBox(origin.control, origin.prefix)
+            page = origin.page
+            usageHeatOpen = origin.page == Page.MAPPINGS
+            setStatisticsOrigin(null)
+        }
+    }
+
+    BackHandler(enabled = !drawerVisible && operation == null &&
+        (draft != null || selectedRule != null || selectedOverviewId != null || usageHeatOpen || page != Page.MAPPINGS)) {
         if (page == Page.CUSTOM_DEVICE) return@BackHandler cancelCustomEditor()
         val inEditor = draft != null || selectedRule != null
-        navigate {
+        navigate(preserveStatisticsOrigin = inEditor && statisticsOrigin != null) {
             when {
-                inEditor -> selectedRule = null
+                inEditor -> finishEditor()
                 page != Page.MAPPINGS -> page = Page.MAPPINGS
+                usageHeatOpen -> usageHeatOpen = false
                 else -> selectedOverviewId = null
             }
         }
     }
 
-    fun closeWorkspaceDialog() {
+    fun closePlanManager() {
         if (operation != null) return
         error = null
-        workspaceDialog = null
+        planManagerOpen = false
     }
 
     val operationStatus: @Composable () -> Unit = {
@@ -689,761 +757,771 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         }
     }
 
-    Scaffold(
-        snackbarHost = { if (workspaceDialog == null) SnackbarHost(snackbar) },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { insets ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
-            if (awaitingStartup) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
-                return@BoxWithConstraints
-            }
-            val density = LocalDensity.current
-            val fontScale = density.fontScale
-            val workspaceWidth = maxWidth.coerceAtMost(1600.dp) - 24.dp
-            val wide = workspaceWidth >= 840.dp && fontScale <= 1.3f
-            val hasEditor = draft != null || selectedRule != null
-            val keyboardHeight = with(density) { WindowInsets.ime.getBottom(density).toDp() }
-            val prioritizeEditor = hasEditor && activeFilter != TOURBOX_FILTER &&
-                (!wide || (maxHeight - keyboardHeight).value / fontScale < 420f)
-            val workspaceIntro = if (showInlineIntro) {
-                Modifier.clearAndSetSemantics { hideFromAccessibility() }
-                    .focusProperties { onEnter = { cancelFocusChange() } }
-                    .focusGroup()
-            } else Modifier
-            Column(Modifier.widthIn(max = 1600.dp).fillMaxSize().then(workspaceIntro).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                when (page) {
-                    Page.MAPPINGS -> if (!prioritizeEditor) {
-                        val offlineTemplates = state.config.customDevices.filter { it.boundDeviceIds.isEmpty() }
-                            .associateBy { "workbench/template/${it.id}" }
-                        val visibleDevices = availableDevices.filter { device ->
-                            device.id !in removedDevices || device.id in connectedIds || device.id == selectedDevice?.id
-                        }
-                        val deviceChoices = listOf(WorkbenchChoice(null, "所有设备")) + visibleDevices.map { device ->
-                            WorkbenchChoice(
-                                device.id,
-                                if (device.id == tourBox?.id) tourBoxModel.title
-                                else customTemplatesByDevice[device.id]?.name ?: device.name,
-                                removal = ChoiceRemoval.DEVICE.takeIf { state.devicesLoaded && device.id !in connectedIds },
-                            )
-                        } + offlineTemplates.map { (id, template) ->
-                            WorkbenchChoice(id, "${template.name} · 离线模板")
-                        } + listOfNotNull(WorkbenchChoice(TOURBOX_FILTER, "TourBox").takeIf {
-                            genericTourBox || visibleDevices.none { it.transport != Transport.HID }
-                        })
-                        val selectedDeviceChoice = if (genericTourBox) TOURBOX_FILTER else selectedDevice?.id
-                        MappingWorkbenchToolbar(
-                            modifier = Modifier.revealWorkspace(activeIntro),
-                            state = state, profile = profile, devices = deviceChoices, selectedDevice = selectedDeviceChoice,
-                            scopes = scopeChoices, selectedScope = appScope,
-                            ready = operation == null, width = workspaceWidth.value,
-                            tourBox = activeFilter == TOURBOX_FILTER,
-                            deviceConnected = if (activeFilter == TOURBOX_FILTER) viewingConnectedTourBox
-                                else selectedDevice?.let { selected ->
-                                    state.devices.any { it.identity.id == selected.id && it.connected && !it.needsConfirmation }
+    val pageStatus: @Composable () -> Unit = {
+        if (!planManagerOpen) operationStatus()
+        state.loadError?.takeUnless { it == dismissedLoadError }?.let { message ->
+            ErrorMessage(message) { dismissedLoadError = message }
+        }
+        if (!planManagerOpen && !tourBoxConnectionOpen) {
+            error?.let { ErrorMessage(it) { error = null } }
+        }
+    }
+
+    WorkspaceNavigation(drawer, page, state.config, operation == null,
+        onProfile = ::switchProfile, onCreateProfile = { profileDialog = true }, onPage = ::navigateTo,
+    ) {
+        Scaffold(
+            snackbarHost = { if (!planManagerOpen) SnackbarHost(snackbar) },
+            containerColor = MaterialTheme.colorScheme.background,
+        ) { insets ->
+            BoxWithConstraints(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
+                if (awaitingStartup) {
+                    CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
+                    return@BoxWithConstraints
+                }
+                val density = LocalDensity.current
+                val fontScale = density.fontScale
+                val margin = workspaceHorizontalMargin(LocalWorkspaceWidth.current ?: maxWidth)
+                val workspaceWidth = maxWidth.coerceAtMost(WorkspaceMaxWidth) - margin * 2
+                val wide = (LocalWorkspaceWidth.current ?: maxWidth).value / fontScale.coerceAtLeast(1f) >= 840f
+                val hasEditor = draft != null || selectedRule != null
+                val firstDeviceSetup = activeFilter == null && availableDevices.isEmpty() && !hasEditor &&
+                    state.devicesLoaded && state.config.customDevices.isEmpty() && profile?.rules?.isEmpty() == true
+                val keyboardHeight = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+                val prioritizeEditor = hasEditor &&
+                    (!wide || (maxHeight - keyboardHeight).value / fontScale < 420f)
+                val workspaceIntro = if (showInlineIntro) {
+                    Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                        .focusProperties { onEnter = { cancelFocusChange() } }
+                        .focusGroup()
+                } else Modifier
+                Column(Modifier.widthIn(max = WorkspaceMaxWidth).fillMaxSize().then(workspaceIntro).imePadding()
+                    .padding(horizontal = margin, vertical = WorkspaceVerticalMargin),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (page) {
+                        Page.MAPPINGS -> if (!prioritizeEditor) {
+                            val offlineTemplates = state.config.customDevices.filter { it.boundDeviceIds.isEmpty() }
+                                .associateBy { "workbench/template/${it.id}" }
+                            val visibleDevices = availableDevices.filter { device ->
+                                device.id !in removedDevices || device.id in connectedIds || device.id == selectedDevice?.id
+                            }
+                            val deviceChoices = listOf(WorkbenchChoice(null, "所有设备")) + visibleDevices.map { device ->
+                                WorkbenchChoice(
+                                    device.id,
+                                    if (device.id == tourBox?.id) tourBoxModel.title
+                                    else customTemplatesByDevice[device.id]?.name ?: device.name,
+                                    removal = ChoiceRemoval.DEVICE.takeIf { state.devicesLoaded && device.id !in connectedIds },
+                                )
+                            } + offlineTemplates.map { (id, template) ->
+                                WorkbenchChoice(id, "${template.name} · 离线模板")
+                            } + listOfNotNull(WorkbenchChoice(TOURBOX_FILTER, "TourBox").takeIf {
+                                genericTourBox || visibleDevices.none { it.transport != Transport.HID }
+                            })
+                            val selectedDeviceChoice = if (genericTourBox) TOURBOX_FILTER else selectedDevice?.id
+                            MappingWorkbenchToolbar(
+                                modifier = Modifier.revealWorkspace(activeIntro),
+                                state = state, devices = deviceChoices, selectedDevice = selectedDeviceChoice,
+                                scopes = scopeChoices, selectedScope = appScope,
+                                ready = operation == null, width = workspaceWidth.value,
+                                tourBox = activeFilter == TOURBOX_FILTER,
+                                deviceConnected = if (activeFilter == TOURBOX_FILTER) viewingConnectedTourBox
+                                    else selectedDevice?.let { selected ->
+                                        state.devices.any { it.identity.id == selected.id && it.connected && !it.needsConfirmation }
+                                    },
+                                onModelPicker = { modelPicker = true },
+                                onRemoveDevice = { id ->
+                                    if (id == selectedDeviceChoice) navigate { removeHistoryDevice(id) }
+                                    else removeHistoryDevice(id)
                                 },
-                            onModelPicker = { modelPicker = true },
-                            onRemoveDevice = { id ->
-                                if (id == selectedDeviceChoice) navigate { removeHistoryDevice(id) }
-                                else removeHistoryDevice(id)
-                            },
-                            onDevice = { id -> if (id != selectedDeviceChoice) navigate {
-                                selectedRule = null
-                                selectTourBox(null)
-                                val offline = offlineTemplates[id]
-                                if (offline != null) {
-                                    selectedOverviewId = null
-                                    openCustomEditor(offline)
-                                } else {
-                                    showDevice(availableDevices.firstOrNull { it.id == id }, showTourBox = id == TOURBOX_FILTER)
-                                }
-                            } },
-                            plans = plans,
-                            onPlan = { id ->
-                                if (plans != null && plans.activeId != id) navigate {
-                                    updatePlan { it.selectPlan(plans, id) }
-                                }
-                            },
-                            onPlanAction = { action -> navigate {
-                                if (action == PlanAction.SHARE) {
-                                    workspaceDialog = WorkspaceDialog.PLANS
-                                } else if (action == PlanAction.DELETE && plans != null) {
-                                    val fallback = plans.plans.first { it.id != plans.activeId }
-                                    confirmation = Confirmation("删除方案？",
-                                        "将删除「${plans.active.name}」及其专属映射，并启用「${fallback.name}」。",
-                                        "删除方案") {
-                                        updatePlan { it.selectPlan(plans, fallback.id, deleteCurrent = true) }
-                                    }
-                                } else if (action == PlanAction.CONVERT_TO_KEYBOARD && plans != null) {
-                                    val target = requireNotNull(selectedDevice)
-                                    error = null
-                                    keyboardConversion = KeyboardConversionSession(
-                                        expectedProfile = requireNotNull(profile),
-                                        device = target,
-                                        scope = appScope,
-                                        planName = plans.active.name,
-                                        scopeName = appScope?.let { apps.appLabel(it, catalog) } ?: "全局",
-                                    )
-                                } else planDialog = action
-                            } },
-                            onScope = { scope -> if (scope != appScope) navigate { appScope = scope; selectedRule = null } },
-                            onRemoveScope = { target ->
-                                if (target == appScope) navigate { removeScope(target) }
-                                else removeScope(target)
-                            },
-                            onChooseApp = { pickApp { app -> navigate { appScope = app.packageName; selectedRule = null } } },
-                            onMenus = { workspaceDialog = WorkspaceDialog.MENUS },
-                            onPresets = { navigate { workspaceDialog = WorkspaceDialog.PRESETS } },
-                            onPause = ::togglePause,
-                            onAccess = { openAccess(UiAccess.ACCESSIBILITY) },
-                            onDevices = { navigate { selectedRule = null; selectedOverviewId = null; page = Page.DEVICES } },
-                            onSettings = { workspaceDialog = WorkspaceDialog.SETTINGS },
-                        )
-                    }
-                    Page.DEVICES -> WorkbenchBackBar("设备检查", operation == null) { page = Page.MAPPINGS }
-                    Page.USAGE -> WorkbenchBackBar("使用热力", operation == null) { page = Page.MAPPINGS }
-                    Page.CUSTOM_DEVICE -> WorkbenchBackBar("自定义设备", operation == null) { cancelCustomEditor() }
-                }
-                if (page == Page.MAPPINGS && !hasEditor &&
-                    profile != null && state.needsQuickStart(profile, selectedDevice?.id)
-                ) {
-                    TextButton(onClick = { page = Page.DEVICES }, enabled = operation == null,
-                        modifier = Modifier.revealWorkspace(activeIntro)) {
-                        Text("快速开始 · 连接设备、检查授权并试按")
-                    }
-                }
-                if (workspaceDialog == null) operationStatus()
-                if (state.backgroundRestricted && page == Page.MAPPINGS && !hasEditor) {
-                    Row(Modifier.fillMaxWidth().revealWorkspace(activeIntro), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("后台运行受限，系统可能停止映射。建议将电池用量设为「不受限制」。",
-                            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { openAccess(UiAccess.BATTERY) }, enabled = operation == null) {
-                            Text("电池设置")
-                        }
-                    }
-                }
-                state.loadError?.takeUnless { it == dismissedLoadError }?.let { message ->
-                    ErrorMessage(message) { dismissedLoadError = message }
-                }
-                if (workspaceDialog == null && !tourBoxConnectionOpen) {
-                    error?.let { ErrorMessage(it) { error = null } }
-                }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (page == Page.MAPPINGS && usageHeatOpen && profile != null && !prioritizeEditor) {
-                        val heatDeviceId = when {
-                            activeFilter == TOURBOX_FILTER -> tourBox?.id
-                            activeFilter?.startsWith("workbench/template/") == true -> null
-                            else -> activeFilter
-                        }
-                        UsageHeatWorkbench(
-                            host = host,
-                            state = state,
-                            profile = profile,
-                            devices = (availableDevices + profile.devices).distinctBy { it.id },
-                            deviceId = heatDeviceId,
-                            packageName = appScope,
-                            tourBoxModel = tourBoxModel.takeIf {
-                                activeFilter == TOURBOX_FILTER || (tourBox != null && tourBox.id == heatDeviceId)
-                            },
-                            onUsageHeat = { usageHeatOpen = false },
-                        )
-                    } else when (page) {
-                        Page.DEVICES -> DevicesPage(
-                            capturing = operation?.mappingCapture == true,
-                            captureDeviceId = operation?.learningDevice?.id,
-                            state = state,
-                            profile = profile,
-                            tourBoxModel = tourBoxModel,
-                            onTourBoxModelPicker = { modelPicker = true },
-                            ready = operation == null,
-                            onAccess = ::openAccess,
-                            onDeviceAction = ::manageDevice,
-                            onLearn = ::startFromDevice,
-                            customDevices = state.config.customDevices,
-                            onHidDiagram = { device, diagram ->
-                                run("正在保存设备图") {
-                                    host.updateConfig { it.withHidDiagram(device, diagram) }
-                                    showDevice(device)
-                                    page = Page.MAPPINGS
-                                }
-                            },
-                            onToggleDeviceDiagram = host::toggleDeviceDiagram,
-                            onCustomMotionEnabled = { enabled ->
-                                run("正在保存动效设置") {
-                                    host.updateConfig { config ->
-                                        config.copy(customDeviceMotion = config.customDeviceMotion.copy(enabled = enabled))
-                                    }
-                                }
-                            },
-                            quickStart = {
-                                if (profile != null) QuickStart(
-                                    state, profile, scopeChoices, appScope, probe, operation == null,
-                                    onScope = { appScope = it },
-                                    onProbe = {
-                                        run("试按一次按钮或转动旋钮", listening = true) {
-                                            probe = null
-                                            probe = host.probeInput()
-                                        }
-                                    },
-                                    onEdit = { input ->
-                                        showDevice(input.device)
-                                        openCaptured(profile, input)
-                                    },
-                                    onAccess = ::openAccess,
-                                    onResume = ::togglePause,
-                                )
-                            },
-                            onCreateCustomDevice = {
-                                openCustomEditor(CustomDeviceTemplate(id = newId(), name = "我的自定义设备"))
-                            },
-                            onEditCustomDevice = ::openCustomEditor,
-                            onConfigureTourBox = { control -> if (profile != null) navigate { openTourBoxDetail(control) } },
-                        )
-                        Page.USAGE -> if (profile != null) UsageHeatPage(
-                            host = host,
-                            state = state,
-                            profile = profile,
-                            apps = apps,
-                            devices = availableDevices,
-                            onEditMapping = { aggregate ->
-                                val targetProfile = state.config.profiles.firstOrNull { it.id == aggregate.profileId }
-                                val targetDevice = availableDevices.firstOrNull { it.id == aggregate.deviceId }
-                                if (targetProfile != null && targetDevice != null &&
-                                    targetProfile.id == state.config.activeProfileId &&
-                                    targetProfile.rules.any { it.id == aggregate.ruleId }
-                                ) {
-                                    showDevice(targetDevice, showTourBox = targetDevice.transport != Transport.HID)
-                                    appScope = aggregate.packageName
-                                    selectedRule = aggregate.ruleId
+                                onDevice = { id -> if (id != selectedDeviceChoice) navigate {
+                                    selectedRule = null
                                     selectTourBox(null)
-                                    page = Page.MAPPINGS
-                                } else {
-                                    error = "这条记录对应的设备或映射已不在当前配置中。"
-                                }
-                            },
-                        ) else EmptyPanel("没有可用配置组", "请先创建或选择一个配置组。") { page = Page.MAPPINGS }
-                        Page.CUSTOM_DEVICE -> {
-                            val editingTemplate = customEditorTemplate
-                            if (editingTemplate == null) {
-                                EmptyPanel("没有选择设备模板", "请返回设备检查页重新打开。") { page = Page.DEVICES }
-                            } else {
-                                val bindableDevices = (state.devices + state.config.profiles.flatMap { profile ->
-                                    profile.devices.map { device -> UiDevice(device, connected = false) }
-                                }).distinctBy { it.identity.id }
-                                CustomDeviceEditor(
-                                    template = editingTemplate,
-                                    globalMotion = state.config.customDeviceMotion,
-                                    connectedDevices = bindableDevices.filter { device ->
-                                        val owner = customTemplatesByDevice[device.identity.id]
-                                        owner == null || owner.id == editingTemplate.id
-                                    },
-                                    recentInput = state.hidSignal,
-                                    accessibilityReady = state.accessibilityReady,
-                                    ready = operation == null && state.loadError == null,
-                                    modifier = Modifier.fillMaxSize(),
-                                    onChange = { customEditorTemplate = it },
-                                    onCancel = ::cancelCustomEditor,
-                                    onSave = { template ->
-                                        run("正在保存自定义设备") {
-                                            host.updateConfig { config ->
-                                                config.saveCustomDevice(template, state.devices.map { it.identity })
-                                            }
-                                            if (customEditorOrigin == Page.MAPPINGS) {
-                                                bindableDevices.firstOrNull { it.identity.id in template.boundDeviceIds }
-                                                    ?.let { showDevice(it.identity) }
-                                            }
-                                            closeCustomEditor()
-                                            notify("自定义设备已保存")
+                                    val offline = offlineTemplates[id]
+                                    if (offline != null) {
+                                        selectedOverviewId = null
+                                        openCustomEditor(offline)
+                                    } else {
+                                        showDevice(availableDevices.firstOrNull { it.id == id }, showTourBox = id == TOURBOX_FILTER)
+                                    }
+                                } },
+                                plans = plans,
+                                onPlan = { id ->
+                                    if (plans != null && plans.activeId != id) navigate {
+                                        updatePlan { it.selectPlan(plans, id) }
+                                    }
+                                },
+                                onPlanAction = { action -> navigate {
+                                    if (action == PlanAction.SHARE) {
+                                        planManagerOpen = true
+                                    } else if (action == PlanAction.DELETE && plans != null) {
+                                        val fallback = plans.plans.first { it.id != plans.activeId }
+                                        confirmation = Confirmation("删除方案？",
+                                            "将删除「${plans.active.name}」及其专属映射，并启用「${fallback.name}」。",
+                                            "删除方案") {
+                                            updatePlan { it.selectPlan(plans, fallback.id, deleteCurrent = true) }
                                         }
-                                    },
-                                    onCapture = { deviceId, complete ->
-                                        val device = bindableDevices.firstOrNull { it.identity.id == deviceId }
-                                        run("请按下按键或转动控件", listening = true, learningDevice = device?.identity) {
-                                            complete(host.learnSignal(deviceId))
-                                        }
-                                    },
-                                )
+                                    } else if (action == PlanAction.CONVERT_TO_KEYBOARD && plans != null) {
+                                        val target = requireNotNull(selectedDevice)
+                                        error = null
+                                        keyboardConversion = KeyboardConversionSession(
+                                            expectedProfile = requireNotNull(profile),
+                                            device = target,
+                                            scope = appScope,
+                                            planName = plans.active.name,
+                                            scopeName = appScope?.let { apps.appLabel(it, catalog) } ?: "全局",
+                                        )
+                                    } else planDialog = action
+                                } },
+                                onScope = { scope -> if (scope != appScope) navigate { appScope = scope; selectedRule = null } },
+                                onRemoveScope = { target ->
+                                    if (target == appScope) navigate { removeScope(target) }
+                                    else removeScope(target)
+                                },
+                                onChooseApp = { pickApp { app -> navigate { appScope = app.packageName; selectedRule = null } } },
+                                onPause = ::togglePause,
+                                onAccess = { openAccess(UiAccess.ACCESSIBILITY) },
+                            )
+                        }
+                        Page.DEVICES, Page.USAGE -> WorkspacePageHeader(page)
+                        Page.MENUS -> if (profile == null) WorkspacePageHeader(page)
+                        Page.SETTINGS, Page.PRESETS -> Unit
+                        Page.CUSTOM_DEVICE -> WorkbenchBackBar("自定义设备", operation == null, ::cancelCustomEditor)
+                    }
+                    if (page == Page.MAPPINGS && !prioritizeEditor && !firstDeviceSetup &&
+                        profile != null && state.needsQuickStart(profile, selectedDevice?.id)
+                    ) {
+                        TextButton(onClick = { navigateTo(Page.DEVICES) }, enabled = operation == null,
+                            modifier = Modifier.revealWorkspace(activeIntro)) {
+                            Text("快速开始 · 连接设备、检查授权并试按")
+                        }
+                    }
+                    // Pages that own their header place transient messages below it.
+                    when (page) {
+                        Page.PRESETS, Page.SETTINGS -> Unit
+                        Page.MENUS -> if (profile == null) pageStatus()
+                        else -> pageStatus()
+                    }
+                    if (state.backgroundRestricted && page == Page.MAPPINGS && !prioritizeEditor) {
+                        Row(Modifier.fillMaxWidth().revealWorkspace(activeIntro), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("后台运行受限，系统可能停止映射。建议将电池用量设为「不受限制」。",
+                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { openAccess(UiAccess.BATTERY) }, enabled = operation == null) {
+                                Text("电池设置")
                             }
                         }
-                        Page.MAPPINGS -> if (profile != null) {
-                            val rows = remember(profile, appScope, activeFilter) {
-                                if (activeFilter == TOURBOX_FILTER) emptyList()
-                                else profile.rows(appScope).filter { activeFilter == null || it.rule.deviceId == activeFilter }
-                            }
-                            val editing = draft?.takeIf { it.profileId == profile.id }
-                            val tourBoxRows = tourBox?.let { profile.mappingRows(appScope, it) }.orEmpty()
-                            val row = (if (activeFilter == TOURBOX_FILTER) tourBoxRows else rows).firstOrNull { it.rule.id == selectedRule }
-                            val settings = state.config.hidSettings[activeFilter] ?: HidSettings()
-                            val showEditor = editing != null || row != null
-                            val fixedTourBoxBinding = activeFilter == TOURBOX_FILTER && tourBoxControl != null &&
-                                editing?.control is InputControl.TourBox
-                            val scopeName = appScope?.let { apps.appLabel(it, catalog) } ?: "全局"
-                            val selectRule: (RuleRow) -> Unit = { picked ->
-                                navigate {
-                                    if (picked.inherited) selectedRule = picked.rule.id else edit(MappingDraft.from(profile.id, picked.rule, menus = profile.menus))
+                    }
+                    val pageKey = if (page == Page.CUSTOM_DEVICE) {
+                        "custom/${customEditorTemplate?.id}/$initialCustomControl"
+                    } else "${profile?.id}/${page.name}"
+                    pageState.SaveableStateProvider(pageKey) {
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            if (page == Page.MAPPINGS && usageHeatOpen && profile != null && !prioritizeEditor) {
+                                val heatDeviceId = when {
+                                    activeFilter == TOURBOX_FILTER -> tourBox?.id
+                                    activeFilter?.startsWith("workbench/template/") == true -> null
+                                    else -> activeFilter
                                 }
-                            }
-                            val editor: @Composable (Modifier) -> Unit = { modifier ->
-                                if (editing != null) {
-                                    val device = editing.learnedDevice ?: profile.devices.find { it.id == editing.deviceId }
-                                    val fallback = editing.original?.let { rule ->
-                                        val source = if (device?.transport != Transport.HID) tourBox ?: device else device
-                                        source?.let { profile.mappingRows(rule.packageName, it).find { it.rule.id == rule.id }?.fallback }
-                                    }
-                                    val padKey = (editing.control as? InputControl.Key)?.takeIf { pad != null }
-                                    val padLabel = if (pad != null && padKey != null) {
-                                        val slot = pad.padControls(settings).entries.firstOrNull { it.value.keyCode == padKey.keyCode }?.key
-                                        state.config.padDiagram(pad)?.let { diagram ->
-                                            slot?.takeIf { it in 1..diagram.keys.size }?.let { diagram.displayKey(it, diagram.rotation()).title }
-                                        } ?: padKey.label()
-                                    } else null
-                                    val bindingEditor = fixedTourBoxBinding || padLabel != null
-                                    val editorRows = if (fixedTourBoxBinding) tourBoxRows else rows
-                                    val physicalTrigger = editing.trigger?.physical()?.normalized()
-                                    val occupiedGestures = if (physicalTrigger == null) emptySet() else editorRows.filter {
-                                        it.rule.id != editing.id && it.rule.trigger.physical().normalized() == physicalTrigger
-                                    }.map { it.rule.trigger.gesture }.toSet()
-                                    val availableGestures = if (bindingEditor) {
-                                        TriggerGesture.entries.filter {
-                                            it == editing.gesture || it !in occupiedGestures &&
-                                                editing.supportsGesture(it)
-                                        }.toSet()
-                                    } else emptySet()
-                                    val addGesture: ((TriggerGesture) -> Unit)? = if (physicalTrigger == null) null else ({ gesture ->
-                                        val siblingExists = editorRows.any {
-                                            it.rule.id != editing.id &&
-                                                it.rule.trigger.physical().normalized() == physicalTrigger &&
-                                                it.rule.trigger.gesture == gesture
-                                        }
-                                        if (!siblingExists) navigate {
-                                            edit(MappingDraft(
-                                                profileId = editing.profileId,
-                                                packageName = editing.packageName,
-                                                deviceId = editing.deviceId,
-                                                learnedDevice = editing.learnedDevice,
-                                                control = editing.control,
-                                                gesture = gesture,
-                                                prefix = editing.prefix,
-                                                tourBoxPrefix = editing.tourBoxPrefix,
-                                            ))
-                                        }
-                                    })
-                                    EditorPanel(
-                                        modifier = modifier,
-                                        draft = editing,
-                                        scopeName = editing.packageName?.let { target ->
-                                            apps.appLabel(target, catalog)
-                                        } ?: "全局",
-                                        device = device,
-                                        fallback = fallback.takeIf { !bindingEditor || editing.gesture == editing.original?.trigger?.gesture },
-                                        ready = operation == null,
-                                        accessibility = state.accessibility,
-                                        keyboardReady = state.keyboardReady,
-                                        fixedTourBoxModel = tourBoxModel.takeIf { fixedTourBoxBinding },
-                                        padLabel = padLabel,
-                                        availableGestures = availableGestures,
+                                browserState.SaveableStateProvider("heat/${profile.id}/$heatDeviceId/$appScope") {
+                                    UsageHeatWorkbench(
+                                        host = host,
+                                        state = state,
+                                        profile = profile,
+                                        devices = statisticsDevices,
                                         apps = apps,
-                                        onChange = ::revise,
-                                        onBack = { navigate { selectedRule = null } },
-                                        onAccess = ::openAccess,
-                                        onLearn = { prefix ->
-                                            val label = if (prefix) {
-                                                "在同一设备上按下前缀键。此映射生效时，前缀键会被占用。"
-                                            } else "按一下按钮或转动旋钮"
-                                            run(label, listening = true, learningDevice = device.takeIf { prefix }) {
-                                                val learned = host.learnInput(if (prefix) editing.deviceId else null)
-                                                if (prefix) {
-                                                    check(learned.device.id == editing.deviceId) { "请在触发键所属的设备上录入前缀。" }
-                                                    when (val key = learned.control) {
-                                                        is InputControl.Key -> {
-                                                            check(!key.isRotation) { "旋转方向不能作为组合前缀。" }
-                                                            check(editing.control is InputControl.Key) { "前缀必须是同一设备的实体键。" }
-                                                            revise(editing.copy(prefix = key, tourBoxPrefix = null))
-                                                        }
-                                                        is InputControl.TourBox -> {
-                                                            check(editing.control is InputControl.TourBox && !key.rotary && key != editing.control) {
-                                                                "请按下另一个 TourBox 实体按钮作为前缀。"
-                                                            }
-                                                            revise(editing.copy(prefix = null, tourBoxPrefix = key))
-                                                        }
-                                                    }
-                                                } else {
-                                                    val rotary = learned.control.isRotation
-                                                    if (activeFilter != null) showDevice(learned.device)
-                                                    selectedOverviewId = if (learned.device.usesBuiltInPad() && learned.control is InputControl.Key) {
-                                                        learned.device.padEntry(learned.control).id
-                                                    } else null
-                                                    val learnedDraft = editing.copy(
-                                                        deviceId = learned.device.id, learnedDevice = learned.device, control = learned.control,
-                                                        prefix = editing.prefix.takeIf { learned.device.id == editing.deviceId && learned.control is InputControl.Key },
-                                                        tourBoxPrefix = editing.tourBoxPrefix.takeIf {
-                                                            learned.device.id == editing.deviceId && learned.control is InputControl.TourBox && it != learned.control
-                                                        },
-                                                        paired = null,
-                                                    )
-                                                    revise(if (rotary) learnedDraft.withMode(editing.sendMode) else learnedDraft)
-                                                }
-                                            }
+                                        onEditMapping = ::editStatistic,
+                                        deviceId = heatDeviceId,
+                                        packageName = appScope,
+                                        tourBoxModel = tourBoxModel.takeIf {
+                                            activeFilter == TOURBOX_FILTER || (tourBox != null && tourBox.id == heatDeviceId)
                                         },
-                                        occupiedGestures = occupiedGestures,
-                                        onAddGesture = addGesture,
-                                        onSelectApp = ::pickApp,
-                                        onRecord = { target, layout ->
-                                            run("正在目标应用中录制", cancelable = true) {
-                                                val variant = host.recordTouch(target, layout)
-                                                if (variant != null) {
-                                                    check(variant.packageName == target) { "录制返回的目标应用不匹配。" }
-                                                    revise(editing.copy(variants = editing.variants.filterNot {
-                                                        it.packageName == variant.packageName && it.layout == variant.layout
-                                                    } + variant))
-                                                }
-                                            }
-                                        },
-                                        onTestTouch = { variant ->
-                                            run("正在目标应用中试运行", cancelable = true) {
-                                                host.testTouch(variant)
-                                                notify("触屏试运行已完成")
-                                            }
-                                        },
-                                        onSave = { saveDraft(editing) },
-                                        onDelete = editing.original?.let { original ->
-                                            {
-                                                val restore = fallback != null
-                                                confirmation = Confirmation(
-                                                    if (restore) "恢复全局映射？" else "删除映射？",
-                                                    if (restore) "将移除此应用的覆盖，并使用全局动作。" else "此映射将从当前方案移除。",
-                                                    if (restore) "恢复全局" else "删除映射",
-                                                ) {
-                                                    run("正在移除映射") {
-                                                        host.updateConfig { config -> config.changeProfile(editing.profileId) { latest ->
-                                                            check(latest.rules.any { it == original }) { "映射已变化，请重新打开后再试。" }
-                                                            latest.copy(rules = latest.rules.filterNot { it.id == original.id })
-                                                        } }
-                                                        discard()
-                                                        selectedRule = null
-                                                        notify(if (restore) "已恢复全局" else "映射已删除")
-                                                    }
-                                                }
-                                            }
-                                        },
+                                        onUsageHeat = { usageHeatOpen = false },
                                     )
-                                } else if (row?.inherited == true) {
-                                    InheritedEditor(modifier, row.rule, scopeName, operation == null,
-                                        onBack = { selectedRule = null },
-                                        onOverride = { passthrough ->
-                                            val override = MappingDraft.from(profile.id, row.rule, appScope, profile.menus)
-                                            edit(override)
-                                            if (passthrough) revise(override.withMode(SendMode.STANDARD).copy(kind = ActionKind.PASS))
+                                }
+                            } else when (page) {
+                                Page.PRESETS -> {
+                                    LaunchedEffect(host) {
+                                        try {
+                                            apps = host.listApps()
+                                        } catch (failure: Exception) {
+                                            if (failure is CancellationException) throw failure
+                                            error = "无法读取已安装应用，可继续预览。"
+                                        }
+                                    }
+                                    PresetLibrary(host, state, apps, appScope, selectedDevice, tourBoxModel,
+                                        pageStatus = pageStatus,
+                                        catalogError = catalogError,
+                                        ready = operation == null && state.loadError == null,
+                                        onApplied = { device, target ->
+                                            showDevice(device)
+                                            appScope = target
+                                            selectedRule = null
+                                            selectTourBox(null)
+                                            page = Page.MAPPINGS
+                                            notify("预设已应用")
+                                        },
+                                        onLearn = { device, accept ->
+                                            run("请按下要绑定的实体键", listening = true, learningDevice = device) {
+                                                val input = host.learnInput(device?.id)
+                                                check(input.device.transport == Transport.HID) { "请使用普通键盘或快捷键盘。" }
+                                                accept(input)
+                                            }
+                                        },
+                                        onSave = { transform, done ->
+                                            run("正在保存预设", onSuccess = done) { host.updateConfig(transform) }
                                         },
                                     )
                                 }
-                            }
-                            if (activeFilter == TOURBOX_FILTER) {
-                                browserState.SaveableStateProvider("tourbox-workbench") {
-                                    fun choose(control: TourBoxControl, prefix: TourBoxControl?, gesture: TriggerGesture) {
-                                        val device = tourBox ?: return
-                                        navigate {
-                                            val learned = UiLearnedInput(device, InputControl.TourBox(control.code, control.rotary))
-                                            openLearned(profile, learned, prefix, gesture)
+                                Page.MENUS -> {
+                                    if (profile != null) {
+                                        MenuManager(
+                                            profile, apps, operation == null, state.accessibilityReady,
+                                            pageStatus = pageStatus,
+                                            onBack = { page = Page.MAPPINGS },
+                                            dismissRequested = false,
+                                            onDismissHandled = {},
+                                            onSelectApp = ::pickApp,
+                                            onRecord = { target, layout, accept ->
+                                                run("正在目标应用中录制", cancelable = true) {
+                                                    host.recordTouch(target, layout)?.let { variant ->
+                                                        check(variant.packageName == target && variant.layout == layout) {
+                                                            "录制返回的目标应用或布局不匹配。"
+                                                        }
+                                                        accept(variant)
+                                                    }
+                                                }
+                                            },
+                                            onTestTouch = { variant ->
+                                                run("正在目标应用中试运行", cancelable = true) {
+                                                    host.testTouch(variant)
+                                                    notify("触屏试运行已完成")
+                                                }
+                                            },
+                                            onUpdate = { transform, done ->
+                                                run("正在保存菜单", onSuccess = done) {
+                                                    host.updateConfig { it.changeProfile(profile.id, transform) }
+                                                }
+                                            },
+                                            onConfigureGyro = { menu ->
+                                                gyroMenuId = menu?.id
+                                                gyroSetupOpen = true
+                                            },
+                                        )
+                                    } else EmptyPanel("没有可用配置组", "请从左上角导航创建或选择配置组。")
+                                }
+                                Page.SETTINGS -> Surface(Modifier.fillMaxSize().testTag("workspaceSettings"),
+                                    shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+                                    SettingsPage(
+                                        host = host,
+                                        pageStatus = pageStatus,
+                                        state = state, active = profile, ready = operation == null,
+                                        planBarDevice = selectedDevice, planBarPackage = appScope,
+                                        planBarPlans = plans?.plans.orEmpty(),
+                                        onResolveReminder = { reminder ->
+                                            updatePlan { it.copy(pending = it.pending - reminder) }
+                                        },
+                                        onPause = ::togglePause,
+                                        onCustomMotionEnabled = { enabled ->
+                                            run("正在保存动效设置") {
+                                                host.updateConfig { config ->
+                                                    config.copy(customDeviceMotion = config.customDeviceMotion.copy(enabled = enabled))
+                                                }
+                                            }
+                                        },
+                                        onAccess = ::openAccess,
+                                        onImport = { run("正在读取配置") { preview = host.pickImport() } },
+                                        onExport = { run("正在导出配置") { host.exportConfig() } },
+                                        onGestureSettings = { settings ->
+                                            run("正在保存按压设置") { host.updateConfig { it.copy(gestureSettings = settings) } }
+                                        },
+                                        onFeedbackSettings = { settings ->
+                                            run("正在保存操作提示设置") {
+                                                host.updateConfig { it.copy(feedbackSettings = settings) }
+                                            }
+                                        },
+                                        onClearUsage = {
+                                            run("正在清空使用统计") { host.clearUsageStats() }
+                                        },
+                                        onExportUsage = {
+                                            run("正在导出使用统计") { host.exportUsageStats() }
+                                        },
+                                        onHaptics = ::updateHaptics,
+                                        onPlanBarSettings = { settings ->
+                                            run("正在保存方案栏设置") {
+                                                host.updateConfig { latest ->
+                                                    latest.changeProfile(profile?.id ?: return@updateConfig latest) { current ->
+                                                        val group = current.plansFor(settings.deviceId, settings.packageName)
+                                                        val normalized = settings.withPlanIds(group.plans.map { it.id })
+                                                        val existing = current.planBars.filterNot {
+                                                            it.deviceId == normalized.deviceId && it.packageName == normalized.packageName
+                                                        }
+                                                        current.copy(planBars = existing + normalized)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        updates = host.updates,
+                                    )
+                                }
+                                Page.DEVICES -> DevicesPage(
+                                    host = host,
+                                    capturing = operation?.mappingCapture == true,
+                                    captureDeviceId = operation?.learningDevice?.id,
+                                    state = state,
+                                    profile = profile,
+                                    tourBoxModel = tourBoxModel,
+                                    onTourBoxModelPicker = { modelPicker = true },
+                                    ready = operation == null,
+                                    onAccess = ::openAccess,
+                                    onDeviceAction = ::manageDevice,
+                                    onLearn = ::startFromDevice,
+                                    customDevices = state.config.customDevices,
+                                    onHidDiagram = { device, diagram ->
+                                        run("正在保存设备图") {
+                                            host.updateConfig { it.withHidDiagram(device, diagram) }
+                                            showDevice(device)
+                                            page = Page.MAPPINGS
                                         }
-                                    }
-                                    key(tourBox?.id, profile.id, tourBoxWorkbenchSession) {
-                                        TourBoxWorkbench(
-                                            model = tourBoxModel, rows = tourBoxRows, selected = tourBoxControl,
-                                            selectedPrefix = tourBoxPrefix, onSelection = ::selectTourBox,
-                                            ready = operation == null, canConfigure = tourBox != null,
-                                            connected = viewingConnectedTourBox, pressedControls = pressedTourBox,
-                                            physicalSelection = liveTourBoxPress.takeIf { observeTourBox },
-                                            editing = showEditor,
-                                            onConnectDevice = { navigate { tourBoxConnectionOpen = true } },
-                                            onTuneWheel = if (tourBoxModel.supportsHapticAdjustment) ({ tuningWheel = it }) else null,
-                                            onEditControl = ::choose,
-                                            onRule = selectRule,
-                                            intro = activeIntro as? TourBoxLaunchIntro,
-                                            usageHeatActive = usageHeatOpen,
-                                            onUsageHeat = { usageHeatOpen = !usageHeatOpen },
+                                    },
+                                    onToggleDeviceDiagram = host::toggleDeviceDiagram,
+                                    quickStart = {
+                                        if (profile != null) QuickStart(
+                                            state, profile, scopeChoices, appScope, probe, operation == null,
+                                            onScope = { appScope = it },
+                                            onProbe = {
+                                                run("试按一次按钮或转动旋钮", listening = true) {
+                                                    probe = null
+                                                    probe = host.probeInput()
+                                                }
+                                            },
+                                            onEdit = { input ->
+                                                showDevice(input.device)
+                                                openCaptured(profile, input)
+                                            },
+                                            onAccess = ::openAccess,
+                                            onResume = ::togglePause,
+                                        )
+                                    },
+                                    onCreateCustomDevice = {
+                                        openCustomEditor(CustomDeviceTemplate(id = newId(), name = "我的自定义设备"))
+                                    },
+                                    onEditCustomDevice = { openCustomEditor(it) },
+                                    onConfigureTourBox = { control -> if (profile != null) navigate { openTourBoxDetail(control) } },
+                                )
+                                Page.USAGE -> if (profile != null) UsageHeatPage(
+                                    host = host,
+                                    state = state,
+                                    profile = profile,
+                                    apps = apps,
+                                    devices = statisticsDevices,
+                                    onEditMapping = ::editStatistic,
+                                ) else EmptyPanel("没有可用配置组", "请从左上角导航创建或选择配置组。")
+                                Page.CUSTOM_DEVICE -> {
+                                    val editingTemplate = customEditorTemplate
+                                    if (editingTemplate == null) {
+                                        EmptyPanel("没有选择设备模板", "请返回「设备与连接」重新打开。")
+                                    } else {
+                                        val bindableDevices = (state.devices + state.config.profiles.flatMap { profile ->
+                                            profile.devices.map { device -> UiDevice(device, connected = false) }
+                                        }).distinctBy { it.identity.id }
+                                        CustomDeviceEditor(
+                                            template = editingTemplate,
+                                            initialControlId = initialCustomControl,
+                                            globalMotion = state.config.customDeviceMotion,
+                                            connectedDevices = bindableDevices.filter { device ->
+                                                val owner = customTemplatesByDevice[device.identity.id]
+                                                owner == null || owner.id == editingTemplate.id
+                                            },
+                                            recentInput = state.hidSignal,
+                                            accessibilityReady = state.accessibilityReady,
+                                            ready = operation == null && state.loadError == null,
+                                            modifier = Modifier.fillMaxSize(),
+                                            onChange = { customEditorTemplate = it },
+                                            onCancel = ::cancelCustomEditor,
+                                            onSave = { template ->
+                                                run("正在保存自定义设备") {
+                                                    host.updateConfig { config ->
+                                                        config.saveCustomDevice(template, state.devices.map { it.identity })
+                                                    }
+                                                    if (customEditorOrigin == Page.MAPPINGS) {
+                                                        bindableDevices.firstOrNull { it.identity.id in template.boundDeviceIds }
+                                                            ?.let { showDevice(it.identity) }
+                                                    }
+                                                    closeCustomEditor()
+                                                    notify("自定义设备已保存")
+                                                }
+                                            },
+                                            onCapture = { deviceId, complete ->
+                                                val device = bindableDevices.firstOrNull { it.identity.id == deviceId }
+                                                run("请按下按键或转动控件", listening = true, learningDevice = device?.identity) {
+                                                    complete(host.learnSignal(deviceId))
+                                                }
+                                            },
                                         )
                                     }
                                 }
-                            } else if (prioritizeEditor) {
-                                editor(Modifier.fillMaxSize())
-                            } else {
-                                val entries = remember(rows) { rows.mappingOverviewEntries() }
-                                val devices = remember(profile.devices, availableDevices) {
-                                    (profile.devices + availableDevices).associateBy { it.id }
-                                }
-                                browserState.SaveableStateProvider("mapping-browser") {
-                                    MappingOverview(
-                                        entries = entries, devices = devices, selectedId = selectedOverviewId,
-                                        searchEnabled = activeFilter == null,
-                                        pad = pad,
-                                        diagram = pad?.let(state.config::padDiagram),
-                                        editorContent = if (pad != null && showEditor) editor else null,
-                                        intro = activeIntro as? PadLaunchIntro,
-                                        settings = settings,
-                                        customTemplate = customTemplate,
-                                        customMotion = customTemplate?.effectiveMotion(state.config.customDeviceMotion) ?: state.config.customDeviceMotion,
-                                        usageHeatActive = usageHeatOpen,
-                                        onUsageHeat = { usageHeatOpen = !usageHeatOpen },
-                                        readerStatus = state.microStatus[activeFilter] ?: when {
-                                            !captureReady -> "请连接设备并开启无障碍"
-                                            state.config.paused -> "映射已暂停"
-                                            !state.keyboardReady -> "请连接 Shizuku"
-                                            else -> "等待内核连接"
-                                        },
-                                        ready = operation == null, captureReady = captureReady,
-                                        capturing = operation?.mappingCapture == true,
-                                        recentInput = state.hidSignal?.takeIf { signal ->
-                                            (activeFilter == null || signal.deviceId == activeFilter) && signal.deviceId in devices
-                                        },
-                                        recentPress = state.recentHidPress?.takeIf { signal ->
-                                            (activeFilter == null || signal.deviceId == activeFilter) && signal.deviceId in devices
-                                        },
-                                        onSelect = { id ->
-                                            if (id != selectedOverviewId || (id == null && showEditor)) navigate {
-                                                selectedRule = null
-                                                selectedOverviewId = id
+                                Page.MAPPINGS -> if (profile != null) {
+                                    val rows = remember(profile, appScope, activeFilter) {
+                                        if (activeFilter == TOURBOX_FILTER) emptyList()
+                                        else profile.rows(appScope).filter { activeFilter == null || it.rule.deviceId == activeFilter }
+                                    }
+                                    val editing = draft?.takeIf { it.profileId == profile.id }
+                                    val tourBoxRows = tourBox?.let { profile.mappingRows(appScope, it) }.orEmpty()
+                                    val row = (if (activeFilter == TOURBOX_FILTER) tourBoxRows else rows).firstOrNull { it.rule.id == selectedRule }
+                                    val settings = state.config.hidSettings[activeFilter] ?: HidSettings()
+                                    val showEditor = editing != null || row != null
+                                    val fixedTourBoxBinding = activeFilter == TOURBOX_FILTER && tourBoxControl != null &&
+                                        editing?.control is InputControl.TourBox
+                                    val scopeName = appScope?.let { apps.appLabel(it, catalog) } ?: "全局"
+                                    val selectRule: (RuleRow) -> Unit = { picked ->
+                                        navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
+                                            if (picked.inherited) selectedRule = picked.rule.id else edit(MappingDraft.from(profile.id, picked.rule, menus = profile.menus))
+                                        }
+                                    }
+                                    val editor: @Composable (Modifier) -> Unit = { modifier ->
+                                        if (editing != null) {
+                                            val device = editing.learnedDevice ?: profile.devices.find { it.id == editing.deviceId }
+                                            val fallback = editing.original?.let { rule ->
+                                                val source = if (device?.transport != Transport.HID) tourBox ?: device else device
+                                                source?.let { profile.mappingRows(rule.packageName, it).find { it.rule.id == rule.id }?.fallback }
                                             }
-                                        },
-                                        onCapture = ::startCapture,
-                                        onCalibratePad = ::calibratePad,
-                                        onBinding = { deviceId, trigger, binding ->
-                                            if (binding != null) selectRule(binding) else navigate {
-                                                edit(MappingDraft(
-                                                    profileId = profile.id, packageName = appScope, deviceId = deviceId,
-                                                    learnedDevice = devices[deviceId]?.takeIf { it.usesBuiltInPad() },
-                                                    control = trigger.control, gesture = trigger.gesture,
-                                                    prefix = trigger.prefix, tourBoxPrefix = trigger.tourBoxPrefix,
-                                                ))
-                                            }
-                                        },
-                                        onCustomControl = selectControl@{ control, slot ->
-                                            val device = devices[activeFilter] ?: return@selectControl
-                                            val deviceId = device.id
-                                            val rawSignal = control.signal(slot)
-                                            val signal = rawSignal?.let { device.resolveCustomSignal(settings, it) }
-                                            if (rawSignal == null) {
-                                                notify("请先为这个控件录入 HID 信号")
-                                            } else if (signal == null) {
-                                                notify("当前识别模式无法使用该信号，请重新录入 USB 按钮编号或切换识别模式。")
-                                            } else {
-                                                try {
-                                                    customTemplate?.let { ConfigValidation.validateCustomMapping(it, device, settings) }
-                                                } catch (failure: IllegalArgumentException) {
-                                                    notify(failure.message.orEmpty())
-                                                    return@selectControl
+                                            val padKey = (editing.control as? InputControl.Key)?.takeIf { pad != null }
+                                            val padLabel = if (pad != null && padKey != null) {
+                                                val slot = pad.padControls(settings).entries.firstOrNull { it.value.keyCode == padKey.keyCode }?.key
+                                                state.config.padDiagram(pad)?.let { diagram ->
+                                                    slot?.takeIf { it in 1..diagram.keys.size }?.let { diagram.displayKey(it, diagram.rotation()).title }
+                                                } ?: padKey.label()
+                                            } else null
+                                            val bindingEditor = fixedTourBoxBinding || padLabel != null
+                                            val editorRows = if (fixedTourBoxBinding) tourBoxRows else rows
+                                            val physicalTrigger = editing.trigger?.physical()?.normalized()
+                                            val occupiedGestures = if (physicalTrigger == null) emptySet() else editorRows.filter {
+                                                it.rule.id != editing.id && it.rule.trigger.physical().normalized() == physicalTrigger
+                                            }.map { it.rule.trigger.gesture }.toSet()
+                                            val availableGestures = if (bindingEditor) {
+                                                TriggerGesture.entries.filter {
+                                                    it == editing.gesture || it !in occupiedGestures &&
+                                                        editing.supportsGesture(it)
+                                                }.toSet()
+                                            } else emptySet()
+                                            val addGesture: ((TriggerGesture) -> Unit)? = if (physicalTrigger == null) null else ({ gesture ->
+                                                val siblingExists = editorRows.any {
+                                                    it.rule.id != editing.id &&
+                                                        it.rule.trigger.physical().normalized() == physicalTrigger &&
+                                                        it.rule.trigger.gesture == gesture
                                                 }
-                                                val trigger = Trigger(signal)
-                                                val binding = rows.firstOrNull {
-                                                    it.rule.trigger.normalized() == trigger.normalized()
-                                                }
-                                                if (binding != null) selectRule(binding) else navigate {
+                                                if (!siblingExists) navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
                                                     edit(MappingDraft(
-                                                        profileId = profile.id,
-                                                        packageName = appScope,
-                                                        deviceId = deviceId,
-                                                        learnedDevice = devices[deviceId],
-                                                        control = signal,
+                                                        profileId = editing.profileId,
+                                                        packageName = editing.packageName,
+                                                        deviceId = editing.deviceId,
+                                                        learnedDevice = editing.learnedDevice,
+                                                        control = editing.control,
+                                                        gesture = gesture,
+                                                        prefix = editing.prefix,
+                                                        tourBoxPrefix = editing.tourBoxPrefix,
                                                     ))
                                                 }
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                            if (!prioritizeEditor && pad == null && showEditor) {
-                                Dialog(
-                                    onDismissRequest = { navigate { selectedRule = null } },
-                                    properties = DialogProperties(usePlatformDefaultWidth = false),
-                                ) {
-                                    Column(Modifier.dialogSize(DialogSize.Workbench),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (error != null) ErrorMessage(error.orEmpty()) { error = null }
-                                        editor(Modifier.weight(1f).fillMaxWidth())
+                                            })
+                                            EditorPanel(
+                                                modifier = modifier,
+                                                draft = editing,
+                                                scopeName = listOfNotNull(
+                                                    editing.packageName?.let { apps.appLabel(it, catalog) } ?: "全局",
+                                                    plans?.active?.name,
+                                                ).joinToString(" · "),
+                                                device = device,
+                                                fallback = fallback.takeIf { !bindingEditor || editing.gesture == editing.original?.trigger?.gesture },
+                                                ready = operation == null,
+                                                accessibility = state.accessibility,
+                                                keyboardReady = state.keyboardReady,
+                                                fixedTourBoxModel = tourBoxModel.takeIf { fixedTourBoxBinding },
+                                                padLabel = padLabel,
+                                                availableGestures = availableGestures,
+                                                apps = apps,
+                                                onChange = ::revise,
+                                                onBack = { navigate(preserveStatisticsOrigin = true, action = ::finishEditor) },
+                                                onAccess = ::openAccess,
+                                                onLearn = { prefix ->
+                                                    val label = if (prefix) {
+                                                        "在同一设备上按下前缀键。此映射生效时，前缀键会被占用。"
+                                                    } else "按一下按钮或转动旋钮"
+                                                    run(label, listening = true, learningDevice = device.takeIf { prefix }) {
+                                                        val learned = host.learnInput(if (prefix) editing.deviceId else null)
+                                                        if (prefix) {
+                                                            check(learned.device.id == editing.deviceId) { "请在触发键所属的设备上录入前缀。" }
+                                                            when (val key = learned.control) {
+                                                                is InputControl.Key -> {
+                                                                    check(!key.isRotation) { "旋转方向不能作为组合前缀。" }
+                                                                    check(editing.control is InputControl.Key) { "前缀必须是同一设备的实体键。" }
+                                                                    revise(editing.copy(prefix = key, tourBoxPrefix = null))
+                                                                }
+                                                                is InputControl.TourBox -> {
+                                                                    check(editing.control is InputControl.TourBox && !key.rotary && key != editing.control) {
+                                                                        "请按下另一个 TourBox 实体按钮作为前缀。"
+                                                                    }
+                                                                    revise(editing.copy(prefix = null, tourBoxPrefix = key))
+                                                                }
+                                                            }
+                                                        } else {
+                                                            val rotary = learned.control.isRotation
+                                                            if (activeFilter != null) showDevice(learned.device)
+                                                            selectedOverviewId = if (learned.control is InputControl.Key) {
+                                                                learned.device.padEntry(learned.control).id
+                                                            } else null
+                                                            val learnedDraft = editing.copy(
+                                                                deviceId = learned.device.id, learnedDevice = learned.device, control = learned.control,
+                                                                prefix = editing.prefix.takeIf { learned.device.id == editing.deviceId && learned.control is InputControl.Key },
+                                                                tourBoxPrefix = editing.tourBoxPrefix.takeIf {
+                                                                    learned.device.id == editing.deviceId && learned.control is InputControl.TourBox && it != learned.control
+                                                                },
+                                                                paired = null,
+                                                            )
+                                                            revise(if (rotary) learnedDraft.withMode(editing.sendMode) else learnedDraft)
+                                                        }
+                                                    }
+                                                },
+                                                occupiedGestures = occupiedGestures,
+                                                onAddGesture = addGesture,
+                                                onSelectApp = ::pickApp,
+                                                onRecord = { target, layout ->
+                                                    run("正在目标应用中录制", cancelable = true) {
+                                                        val variant = host.recordTouch(target, layout)
+                                                        if (variant != null) {
+                                                            check(variant.packageName == target) { "录制返回的目标应用不匹配。" }
+                                                            revise(editing.copy(variants = editing.variants.filterNot {
+                                                                it.packageName == variant.packageName && it.layout == variant.layout
+                                                            } + variant))
+                                                        }
+                                                    }
+                                                },
+                                                onTestTouch = { variant ->
+                                                    run("正在目标应用中试运行", cancelable = true) {
+                                                        host.testTouch(variant)
+                                                        notify("触屏试运行已完成")
+                                                    }
+                                                },
+                                                onSave = { saveDraft(editing, ::finishEditor) },
+                                                onDelete = editing.original?.let { original ->
+                                                    {
+                                                        val restore = fallback != null
+                                                        confirmation = Confirmation(
+                                                            if (restore) "恢复全局映射？" else "删除映射？",
+                                                            if (fallback != null) "将移除此应用的覆盖，恢复为「${fallback.outputLabel(profile.menus)}」。" else "此映射将从当前方案移除。",
+                                                            if (restore) "恢复全局" else "删除映射",
+                                                        ) {
+                                                            run("正在移除映射") {
+                                                                host.updateConfig { config -> config.changeProfile(editing.profileId) { latest ->
+                                                                    check(latest.rules.any { it == original }) { "映射已变化，请重新打开后再试。" }
+                                                                    latest.copy(rules = latest.rules.filterNot { it.id == original.id })
+                                                                } }
+                                                                discard(preserveStatisticsOrigin = statisticsOrigin != null)
+                                                                finishEditor()
+                                                                notify(if (restore) "已恢复全局" else "映射已删除")
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        } else if (row?.inherited == true) {
+                                            InheritedEditor(modifier, row.rule, scopeName, operation == null,
+                                                onBack = { selectedRule = null },
+                                                onOverride = { passthrough ->
+                                                    val override = MappingDraft.from(profile.id, row.rule, appScope, profile.menus)
+                                                    edit(override)
+                                                    if (passthrough) revise(override.withMode(SendMode.STANDARD).copy(kind = ActionKind.PASS))
+                                                },
+                                            )
+                                        }
                                     }
+                                    if (prioritizeEditor && showEditor) {
+                                        editor(Modifier.fillMaxSize())
+                                    } else if (firstDeviceSetup) {
+                                        FirstDeviceSetup(
+                                            model = tourBoxModel,
+                                            ready = operation == null,
+                                            onConnect = { navigateTo(Page.DEVICES) },
+                                            onPreview = { control ->
+                                                showDevice(null, showTourBox = true)
+                                                selectTourBox(control)
+                                            },
+                                        )
+                                    } else if (activeFilter == TOURBOX_FILTER) {
+                                        browserState.SaveableStateProvider("tourbox/${profile.id}/${tourBox?.id}") {
+                                            fun choose(control: TourBoxControl, prefix: TourBoxControl?, gesture: TriggerGesture) {
+                                                val device = tourBox ?: return
+                                                navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
+                                                    val learned = UiLearnedInput(device, InputControl.TourBox(control.code, control.rotary))
+                                                    openLearned(profile, learned, prefix, gesture)
+                                                }
+                                            }
+                                            key(tourBox?.id, profile.id) {
+                                                TourBoxWorkbench(
+                                                    model = tourBoxModel, rows = tourBoxRows, selected = tourBoxControl,
+                                                    selectedPrefix = tourBoxPrefix,
+                                                    onSelection = { control, prefix ->
+                                                        navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
+                                                            selectedRule = null
+                                                            selectTourBox(control, prefix)
+                                                        }
+                                                    },
+                                                    editorContent = if (showEditor) editor else null,
+                                                    onEditorBack = { navigate(preserveStatisticsOrigin = true, action = ::finishEditor) },
+                                                    ready = operation == null, canConfigure = tourBox != null,
+                                                    connected = viewingConnectedTourBox, pressedControls = pressedTourBox,
+                                                    physicalSelection = liveTourBoxPress.takeIf { observeTourBox },
+                                                    editing = showEditor,
+                                                    onConnectDevice = { navigate { tourBoxConnectionOpen = true } },
+                                                    onTuneWheel = if (tourBoxModel.supportsHapticAdjustment) ({ tuningWheel = it }) else null,
+                                                    onEditControl = ::choose,
+                                                    onRule = selectRule,
+                                                    intro = activeIntro as? TourBoxLaunchIntro,
+                                                    usageHeatActive = usageHeatOpen,
+                                                    onUsageHeat = { navigate { selectedRule = null; usageHeatOpen = true } },
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        val entries = remember(rows) { rows.mappingOverviewEntries() }
+                                        val devices = remember(profile.devices, availableDevices) {
+                                            (profile.devices + availableDevices).associateBy { it.id }
+                                        }
+                                        val mappingsKey = if (activeFilter == null) allMappingsKey else "mappings/${profile.id}/$activeFilter"
+                                        browserState.SaveableStateProvider(mappingsKey) {
+                                            MappingOverview(
+                                                entries = entries, devices = devices, selectedId = selectedOverviewId,
+                                                searchEnabled = activeFilter == null,
+                                                pad = pad,
+                                                diagram = pad?.let(state.config::padDiagram),
+                                                editorContent = if (showEditor) editor else null,
+                                                intro = activeIntro as? PadLaunchIntro,
+                                                settings = settings,
+                                                customTemplate = customTemplate,
+                                                customDevice = devices[activeFilter],
+                                                editingKey = editing?.control as? InputControl.Key,
+                                                physicalSelectionEnabled = !launcherBlockedByInteraction,
+                                                customMotion = customTemplate?.effectiveMotion(state.config.customDeviceMotion) ?: state.config.customDeviceMotion,
+                                                usageHeatActive = usageHeatOpen,
+                                                onUsageHeat = { navigate { selectedRule = null; usageHeatOpen = true } },
+                                                readerStatus = state.microStatus[activeFilter] ?: when {
+                                                    !captureReady -> "请连接设备并开启无障碍"
+                                                    state.config.paused -> "映射已暂停"
+                                                    !state.keyboardReady -> "请连接 Shizuku"
+                                                    else -> "等待内核连接"
+                                                },
+                                                ready = operation == null, captureReady = captureReady,
+                                                capturing = operation?.mappingCapture == true,
+                                                recentInput = state.hidSignal?.takeIf { signal ->
+                                                    (activeFilter == null || signal.deviceId == activeFilter) && signal.deviceId in devices
+                                                },
+                                                recentPress = state.recentHidPress?.takeIf { signal ->
+                                                    (activeFilter == null || signal.deviceId == activeFilter) && signal.deviceId in devices
+                                                },
+                                                onSelect = { id ->
+                                                    if (id == null && showEditor) {
+                                                        navigate(preserveStatisticsOrigin = true, action = ::finishEditor)
+                                                    }
+                                                    else if (id != selectedOverviewId) navigate(
+                                                        preserveStatisticsOrigin = statisticsOrigin != null,
+                                                    ) {
+                                                        selectedRule = null
+                                                        selectedOverviewId = id
+                                                    }
+                                                },
+                                                onCapture = ::startCapture,
+                                                onCalibratePad = ::calibratePad,
+                                                onBinding = { deviceId, trigger, binding ->
+                                                    if (binding != null) selectRule(binding) else navigate(
+                                                        preserveStatisticsOrigin = statisticsOrigin != null,
+                                                    ) {
+                                                        edit(MappingDraft(
+                                                            profileId = profile.id, packageName = appScope, deviceId = deviceId,
+                                                            learnedDevice = devices[deviceId]?.takeIf { it.usesBuiltInPad() },
+                                                            control = trigger.control, gesture = trigger.gesture,
+                                                            prefix = trigger.prefix, tourBoxPrefix = trigger.tourBoxPrefix,
+                                                        ))
+                                                    }
+                                                },
+                                                onCustomControl = selectControl@{ control, slot ->
+                                                    val device = devices[activeFilter] ?: return@selectControl
+                                                    val deviceId = device.id
+                                                    val rawSignal = control.signal(slot)
+                                                    val signal = rawSignal?.let { device.resolveCustomSignal(settings, it) }
+                                                    if (signal == null && customTemplate != null) {
+                                                        navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
+                                                            selectedRule = null
+                                                            openCustomEditor(customTemplate, control.id)
+                                                        }
+                                                    } else if (signal != null) {
+                                                        try {
+                                                            customTemplate?.let { ConfigValidation.validateCustomMapping(it, device, settings) }
+                                                        } catch (failure: IllegalArgumentException) {
+                                                            notify(failure.message.orEmpty())
+                                                            return@selectControl
+                                                        }
+                                                        val trigger = Trigger(signal)
+                                                        val binding = rows.firstOrNull {
+                                                            it.rule.trigger.normalized() == trigger.normalized()
+                                                        }
+                                                        navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
+                                                            selectedOverviewId = device.padEntry(trigger).id
+                                                            if (binding != null) selectRule(binding) else edit(MappingDraft(
+                                                                profileId = profile.id,
+                                                                packageName = appScope,
+                                                                deviceId = deviceId,
+                                                                learnedDevice = devices[deviceId],
+                                                                control = signal,
+                                                            ))
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    EmptyPanel("没有可用配置组", "请从左上角导航创建或选择配置组。")
                                 }
                             }
-                        } else {
-                            EmptyPanel("没有启用的方案", "请在设置中选择方案。") { workspaceDialog = WorkspaceDialog.SETTINGS }
                         }
                     }
                 }
-            }
-            if (activeIntro != null) {
-                DeviceIntroSkipTarget(activeIntro, Modifier.matchParentSize())
+                if (activeIntro != null) {
+                    DeviceIntroSkipTarget(activeIntro, Modifier.matchParentSize())
+                }
             }
         }
     }
 
-    workspaceDialog?.let { openDialog ->
-        val managingMenus = openDialog == WorkspaceDialog.MENUS && profile != null
-        var menuDismissRequested by remember { mutableStateOf(false) }
+    if (planManagerOpen) {
         WorkbenchDialog(
-            onClose = {
-                if (operation == null) {
-                    if (managingMenus) menuDismissRequested = true else closeWorkspaceDialog()
-                }
-            },
-            dismissOnBackPress = !managingMenus,
+            onClose = ::closePlanManager,
             snackbar = snackbar,
-            settings = openDialog == WorkspaceDialog.SETTINGS,
         ) {
             operationStatus()
             error?.let { ErrorMessage(it) { error = null } }
-            when (openDialog) {
-                WorkspaceDialog.PLANS, WorkspaceDialog.GROUPS -> {
-                    PlanManager(
-                        state, apps, selectedDevice, appScope, openDialog == WorkspaceDialog.GROUPS,
-                        busy = operation != null, onBack = ::closeWorkspaceDialog,
-                        onApply = { expected, result, device, scope ->
-                            run("正在保存方案", onSuccess = {
-                                showDevice(device)
-                                appScope = scope
-                                selectedRule = null
-                                selectTourBox(null)
-                                closeWorkspaceDialog()
-                                notify("已另存并启用")
-                            }) {
-                                host.updateConfig { latest ->
-                                    check(latest == expected && host.state.value.loadError == null) {
-                                        "配置已变化，请重新确认预览。"
-                                    }
-                                    result
-                                }
+            PlanManager(
+                state, apps, selectedDevice, appScope,
+                busy = operation != null, onBack = ::closePlanManager,
+                onApply = { expected, result, device, scope ->
+                    run("正在保存方案", onSuccess = {
+                        showDevice(device)
+                        appScope = scope
+                        selectedRule = null
+                        selectTourBox(null)
+                        closePlanManager()
+                        page = Page.MAPPINGS
+                        notify("已另存并启用")
+                    }) {
+                        host.updateConfig { latest ->
+                            check(latest == expected && host.state.value.loadError == null) {
+                                "配置已变化，请重新确认预览。"
                             }
-                        },
-                    )
-                }
-                WorkspaceDialog.PRESETS -> {
-                    LaunchedEffect(host) {
-                        try {
-                            apps = host.listApps()
-                        } catch (failure: Exception) {
-                            if (failure is CancellationException) throw failure
-                            error = "无法读取已安装应用，可继续预览。"
+                            result
                         }
                     }
-                    PresetLibrary(host, state, apps, appScope, selectedDevice, tourBoxModel,
-                        catalogError = catalogError,
-                        ready = operation == null && state.loadError == null,
-                        onBack = ::closeWorkspaceDialog,
-                        onApplied = { device, target ->
-                            showDevice(device)
-                            appScope = target
-                            selectedRule = null
-                            selectTourBox(null)
-                            closeWorkspaceDialog()
-                            notify("预设已应用")
-                        },
-                        onLearn = { device, accept ->
-                            run("请按下要绑定的实体键", listening = true, learningDevice = device) {
-                                val input = host.learnInput(device?.id)
-                                check(input.device.transport == Transport.HID) { "请使用普通键盘或快捷键盘。" }
-                                accept(input)
-                            }
-                        },
-                        onSave = { transform, done ->
-                            run("正在保存预设", onSuccess = done) { host.updateConfig(transform) }
-                        },
-                    )
-                }
-                WorkspaceDialog.MENUS -> {
-                    if (profile != null) {
-                        MenuManager(
-                            profile, apps, operation == null, state.accessibilityReady,
-                            onBack = ::closeWorkspaceDialog,
-                            dismissRequested = menuDismissRequested,
-                            onDismissHandled = { menuDismissRequested = false },
-                            onSelectApp = ::pickApp,
-                            onRecord = { target, layout, accept ->
-                                run("正在目标应用中录制", cancelable = true) {
-                                    host.recordTouch(target, layout)?.let { variant ->
-                                        check(variant.packageName == target && variant.layout == layout) {
-                                            "录制返回的目标应用或布局不匹配。"
-                                        }
-                                        accept(variant)
-                                    }
-                                }
-                            },
-                            onTestTouch = { variant ->
-                                run("正在目标应用中试运行", cancelable = true) {
-                                    host.testTouch(variant)
-                                    notify("触屏试运行已完成")
-                                }
-                            },
-                            onUpdate = { transform, done ->
-                                run("正在保存菜单", onSuccess = done) {
-                                    host.updateConfig { it.changeProfile(profile.id, transform) }
-                                }
-                            },
-                            onConfigureGyro = { menu ->
-                                gyroMenuId = menu?.id
-                                gyroSetupOpen = true
-                            },
-                        )
-                    } else Text("方案已不存在", style = MaterialTheme.typography.titleLarge)
-                }
-                WorkspaceDialog.SETTINGS -> {
-                    SettingsHeader()
-                    SettingsPage(
-                        host = host,
-                        state = state, active = profile, ready = operation == null,
-                        planBarDevice = selectedDevice, planBarPackage = appScope,
-                        planBarPlans = plans?.plans.orEmpty(),
-                        onProfile = ::switchProfile,
-                        onResolveReminder = { reminder ->
-                            updatePlan { it.copy(pending = it.pending - reminder) }
-                        },
-                        onCreateProfile = { profileDialog = true },
-                        onShareProfile = { navigate { workspaceDialog = WorkspaceDialog.GROUPS } },
-                        onPause = ::togglePause,
-                        onAccess = ::openAccess,
-                        onImport = { run("正在读取配置") { preview = host.pickImport() } },
-                        onExport = { run("正在导出配置") { host.exportConfig() } },
-                        onGestureSettings = { settings ->
-                            run("正在保存按压设置") { host.updateConfig { it.copy(gestureSettings = settings) } }
-                        },
-                        onFeedbackSettings = { settings ->
-                            run("正在保存操作提示设置") {
-                                host.updateConfig { it.copy(feedbackSettings = settings) }
-                            }
-                        },
-                        onClearUsage = {
-                            run("正在清空使用统计") { host.clearUsageStats() }
-                        },
-                        onUsageHeat = {
-                            closeWorkspaceDialog()
-                            page = Page.USAGE
-                        },
-                        onExportUsage = {
-                            run("正在导出使用统计") { host.exportUsageStats() }
-                        },
-                        onHaptics = ::updateHaptics,
-                        onPlanBarSettings = { settings ->
-                            run("正在保存方案栏设置") {
-                                host.updateConfig { latest ->
-                                    latest.changeProfile(profile?.id ?: return@updateConfig latest) { current ->
-                                        val ids = plans?.plans.orEmpty().map { it.id }
-                                        val normalized = settings.copy(
-                                            order = (settings.order + ids).distinct().filter { it in ids },
-                                            hidden = settings.hidden.intersect(ids.toSet()),
-                                        )
-                                        val existing = current.planBars.filterNot {
-                                            it.deviceId == normalized.deviceId && it.packageName == normalized.packageName
-                                        }
-                                        current.copy(planBars = existing + normalized)
-                                    }
-                                }
-                            }
-                        },
-                        updates = host.updates,
-                        onClose = ::closeWorkspaceDialog,
-                    )
-                }
-            }
+                },
+            )
         }
     }
 
@@ -1503,12 +1581,18 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
             confirmButton = {
                 TextButton(enabled = operation == null && editing != null && issue == null, onClick = {
                     continueAfterEditing = null
-                    editing?.let { saveDraft(it, continuation) }
+                    editing?.let {
+                        saveDraft(it, continuation.action, continuation.preserveStatisticsOrigin)
+                    }
                 }) { Text("保存并继续") }
             },
             dismissButton = {
                 Column {
-                    TextButton(onClick = { continueAfterEditing = null; discard(); continuation() }) { Text("放弃更改") }
+                    TextButton(onClick = {
+                        continueAfterEditing = null
+                        discard(continuation.preserveStatisticsOrigin)
+                        continuation.action()
+                    }) { Text("放弃更改") }
                     TextButton(onClick = { continueAfterEditing = null }) { Text("留在此处") }
                 }
             },
@@ -1589,13 +1673,13 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
             title = "新建配置组", initial = "", names = state.config.profiles.map { it.name }, busy = operation != null, error = error,
             onDismiss = { profileDialog = false; error = null },
             onCreate = { name ->
-                run("正在创建方案") {
+                run("正在创建配置组") {
                     host.updateConfig { config ->
-                        check(config.profiles.none { it.name == name }) { "已有同名方案。" }
+                        check(config.profiles.none { it.name == name }) { "已有同名配置组。" }
                         config.copy(profiles = config.profiles + Profile(newId(), name, devices = config.customDeviceIdentities()))
                     }
                     profileDialog = false
-                    notify("已创建配置组，可在列表中启用")
+                    notify("已创建配置组，可从导航栏切换")
                 }
             },
         )
@@ -1608,9 +1692,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
 @Composable
 private fun WorkbenchDialog(
     onClose: () -> Unit,
-    dismissOnBackPress: Boolean,
     snackbar: SnackbarHostState,
-    settings: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     Dialog(
@@ -1618,22 +1700,21 @@ private fun WorkbenchDialog(
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = true,
-            dismissOnBackPress = dismissOnBackPress,
         ),
     ) {
         Surface(
-            Modifier.dialogSize(if (settings) DialogSize.Settings else DialogSize.Workbench),
+            Modifier.dialogSize(DialogSize.Workbench),
             shape = MaterialTheme.shapes.extraLarge,
-            color = if (settings) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.background,
-            border = if (settings) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = MaterialTheme.colorScheme.background,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Scaffold(
-                containerColor = if (settings) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.background,
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbar) },
             ) { insets ->
                 Column(
-                    Modifier.fillMaxSize().padding(insets).padding(if (settings) 0.dp else 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (settings) 0.dp else 8.dp),
+                    Modifier.fillMaxSize().padding(insets).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) { content() }
             }
         }
@@ -1704,10 +1785,9 @@ internal fun ErrorMessage(message: String, cornerParent: NestedCorners? = null, 
 }
 
 @Composable
-internal fun EmptyPanel(title: String, message: String, onAction: (() -> Unit)? = null) {
+internal fun EmptyPanel(title: String, message: String) {
     Panel {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         SupportingText(message)
-        if (onAction != null) Button(onClick = onAction) { Text(if (title == "没有启用的方案") "打开设置" else "新建映射") }
     }
 }

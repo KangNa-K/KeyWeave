@@ -8,11 +8,8 @@ import android.Manifest
 import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.content.ActivityNotFoundException
-import android.content.BroadcastReceiver
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
@@ -21,17 +18,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
-import android.view.inspector.WindowInspector
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.knj.keyweave.bridge.KeyboardBridge
 import com.knj.keyweave.migration.LegacyMigration
@@ -83,26 +75,6 @@ class MainActivity : ComponentActivity(), UiHost {
     private val accessibilityObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = readAccessibilitySetting()
     }
-    private val tourBoxLaunchRequest = mutableIntStateOf(0)
-    private var introPending = false
-    private val recentsWindows = mutableStateListOf<ViewTreeObserver>()
-    private val recentsFocus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
-        if (focused && recentsWindows.isNotEmpty()) {
-            clearRecentsFocus()
-            tourBoxLaunchRequest.intValue++
-        }
-    }
-    private val recentsReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.getStringExtra("reason") != "recentapps" || recentsWindows.isNotEmpty()) return
-            for (view in WindowInspector.getGlobalWindowViews()) {
-                if (!view.isShown || view.display != window.decorView.display) continue
-                val observer = view.viewTreeObserver
-                observer.addOnWindowFocusChangeListener(recentsFocus)
-                recentsWindows.add(observer)
-            }
-        }
-    }
     private var importResult: CompletableDeferred<Uri?>? = null
     private var exportResult: CompletableDeferred<Uri?>? = null
     private var usageExportResult: CompletableDeferred<Uri?>? = null
@@ -121,20 +93,10 @@ class MainActivity : ComponentActivity(), UiHost {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         observeRuntime()
-        introPending = savedInstanceState == null || lastNonConfigurationInstance == null
-        setContent { MapperApp(this, tourBoxLaunchRequest.intValue, showingRecents = recentsWindows.isNotEmpty()) }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
-            introPending = true
-        }
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        introPending = true
+        val coldStart = !hasCreatedMainActivity && savedInstanceState == null
+        hasCreatedMainActivity = true
+        val tourBoxLaunchRequest = if (coldStart && ValueAnimator.areAnimatorsEnabled()) 1 else 0
+        setContent { MapperApp(this, tourBoxLaunchRequest = tourBoxLaunchRequest) }
     }
 
     override fun onStart() {
@@ -149,7 +111,6 @@ class MainActivity : ComponentActivity(), UiHost {
     }
 
     override fun onStop() {
-        introPending = true
         contentResolver.unregisterContentObserver(accessibilityObserver)
         super.onStop()
     }
@@ -164,28 +125,10 @@ class MainActivity : ComponentActivity(), UiHost {
         }
     }
 
-    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        // A picker can trigger both onUserLeaveHint and onStop, even when cancelled.
-        // Its result resumes the current task before onResume consumes the pending intro.
-        introPending = false
-        super.onActivityResult(requestCode, resultCode, data)
-    }
-
     override fun onResume() {
         super.onResume()
         runtime.inspectingHid = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(!ValueAnimator.areAnimatorsEnabled())
-        }
         updates.onForeground()
-        @Suppress("DEPRECATION")
-        ContextCompat.registerReceiver(this, recentsReceiver, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS),
-            ContextCompat.RECEIVER_NOT_EXPORTED)
-        if (introPending) {
-            introPending = false
-            tourBoxLaunchRequest.intValue++
-        }
         readAccessibilitySetting()
         backgroundRestricted.value = getSystemService(ActivityManager::class.java).isBackgroundRestricted
         detectCoexistence()
@@ -195,18 +138,9 @@ class MainActivity : ComponentActivity(), UiHost {
 
     override fun onPause() {
         updates.onBackground()
-        unregisterReceiver(recentsReceiver)
-        clearRecentsFocus()
         runtime.inspectingHid = false
         runtime.cancelLearn()
         super.onPause()
-    }
-
-    private fun clearRecentsFocus() {
-        for (observer in recentsWindows) {
-            if (observer.isAlive) observer.removeOnWindowFocusChangeListener(recentsFocus)
-        }
-        recentsWindows.clear()
     }
 
     private fun observeRuntime() {
@@ -427,7 +361,7 @@ class MainActivity : ComponentActivity(), UiHost {
             val contents = readConfig(uri)
             val root = Json.parseToJsonElement(contents).jsonObject
             require(root["format"] != JsonPrimitive(CustomDeviceBackup.FORMAT)) {
-                "请在「设备检查」→「创建自定义设备」→「导入备份」中恢复自定义设备。"
+                "请在「设备与连接」→「创建自定义设备」→「导入备份」中恢复自定义设备。"
             }
             require("format" !in root) { "请从「方案管理与分享」导入方案或软件预设。" }
             if ("schemaVersion" in root || "hardwareKeyboard" in root || "hardwareKeyboardProfiles" in root || "customMenus" in root) {
@@ -539,5 +473,9 @@ class MainActivity : ComponentActivity(), UiHost {
         coexistence.value = if (cspDeck) "CSPDeck 无障碍服务已启用。请在 CSPDeck 停用同一设备的映射并断开 TourBox，再在这里接管。" else null
     }
 
-    private companion object { const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api" }
+    private companion object {
+        const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+        // Accessed only from onCreate on the main thread, including restores after process death.
+        var hasCreatedMainActivity = false
+    }
 }

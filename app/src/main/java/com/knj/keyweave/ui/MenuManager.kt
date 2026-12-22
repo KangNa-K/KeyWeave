@@ -4,7 +4,6 @@ package com.knj.keyweave.ui
 
 import com.knj.keyweave.model.allRules
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
@@ -75,27 +74,43 @@ internal fun MenuManager(
     onTestTouch: (TouchVariant) -> Unit,
     onUpdate: ((Profile) -> Profile, () -> Unit) -> Unit,
     onConfigureGyro: ((ActionMenu?) -> Unit)? = null,
+    pageStatus: @Composable () -> Unit = {},
 ) {
-    var selected by rememberSaveable(profile.id) { mutableStateOf<String?>(null) }
-    var group by rememberSaveable(selected) { mutableIntStateOf(0) }
-    var prompt by rememberSaveable(selected) { mutableStateOf<MenuPrompt?>(null) }
-    var draft by rememberSaveable(selected, stateSaver = MappingDraftSaver) { mutableStateOf<MappingDraft?>(null) }
-    var slot by rememberSaveable(selected) { mutableStateOf<Int?>(null) }
-    var name by rememberSaveable(selected) { mutableStateOf("") }
-    var icon by rememberSaveable(selected) { mutableStateOf("") }
-    var enabled by rememberSaveable(selected) { mutableStateOf(true) }
-    var dirty by rememberSaveable(selected) { mutableStateOf(false) }
     val menus = profile.menus
-    val menu = menus.find { it.id == selected }
+    var selected by key(profile.id) { rememberSaveable { mutableStateOf<String?>(null) } }
+    var showWheels by key(profile.id) { rememberSaveable { mutableStateOf(menus.isEmpty() || menus.any { it.wheel }) } }
+    val (wheels, lists) = remember(menus) { menus.withIndex().partition { it.value.wheel } }
+    val visible = if (showWheels) wheels else lists
+    val menu = visible.find { it.value.id == selected }?.value ?: visible.firstOrNull()?.value
+    // Include the owner in the saved state key, even when the original menu no longer exists on restore.
+    val owner = profile.id to menu?.id
+    var group by key(owner) { rememberSaveable { mutableIntStateOf(0) } }
+    var prompt by key(owner) { rememberSaveable { mutableStateOf<MenuPrompt?>(null) } }
+    var draft by key(owner) { rememberSaveable(stateSaver = MappingDraftSaver) { mutableStateOf<MappingDraft?>(null) } }
+    var slot by key(owner) { rememberSaveable { mutableStateOf<Int?>(null) } }
+    var name by key(owner) { rememberSaveable { mutableStateOf("") } }
+    var icon by key(owner) { rememberSaveable { mutableStateOf("") } }
+    var enabled by key(owner) { rememberSaveable { mutableStateOf(true) } }
+    var dirty by key(owner) { rememberSaveable { mutableStateOf(false) } }
     val editing = draft
     val original = menu?.items?.find { it.id == editing?.id }
 
-    fun back() {
+    fun clearEntry() {
+        draft = null
+        dirty = false
+        slot = null
+        name = ""
+        icon = ""
+        enabled = true
+        prompt = null
+    }
+
+    fun back(wide: Boolean) {
         when {
             !ready -> Unit
             editing != null && dirty -> prompt = MenuPrompt.DISCARD
-            editing != null -> draft = null
-            menu != null -> selected = null
+            editing != null -> clearEntry()
+            !wide && selected != null && selected == menu?.id -> selected = null
             else -> onBack()
         }
     }
@@ -112,7 +127,8 @@ internal fun MenuManager(
     }
 
     fun openEntry(entry: MenuEntry?, absoluteSlot: Int?) {
-        if (!ready || editing != null) return
+        if (!ready || editing != null || menu == null) return
+        selected = menu.id
         val action = entry?.action
         val target = (action as? OutputAction.Touch)?.variants?.firstOrNull()?.packageName
         val initial = MappingDraft(profile.id, target, id = entry?.id ?: newId())
@@ -128,70 +144,78 @@ internal fun MenuManager(
         if (dismissRequested) {
             onDismissHandled()
             if (ready && prompt == null) {
-                if (editing != null && dirty) prompt = MenuPrompt.DISCARD_AND_CLOSE else onBack()
+                if (editing != null && dirty) prompt = MenuPrompt.DISCARD_AND_CLOSE
+                else {
+                    clearEntry()
+                    onBack()
+                }
             }
         }
     }
-    BackHandler(onBack = ::back)
-    var showWheels by rememberSaveable(profile.id) { mutableStateOf(menus.isEmpty() || menus.any { it.wheel }) }
     val wheelState = rememberLazyListState()
     val listState = rememberLazyListState()
-    val largeText = LocalDensity.current.fontScale > 1.3f
-    val homeModifier = if (menu == null) {
-        Modifier.fillMaxWidth().wrapContentWidth()
-            .widthIn(max = if (largeText) 760.dp else 1200.dp).padding(4.dp)
-    } else Modifier
-    Column(homeModifier.fillMaxSize().imePadding(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (menu == null) {
-            Text("自定义菜单", style = MaterialTheme.typography.titleLarge)
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val wide = maxWidth >= 800.dp && !largeText
-                val settingsWidth = (maxWidth * .3f).coerceIn(280.dp, 360.dp)
-                val (wheels, lists) = remember(menus) { menus.withIndex().partition { it.value.wheel } }
-                val visible = if (showWheels) wheels else lists
-                val scroll = if (showWheels) wheelState else listState
-                val order = remember(scroll, menus, wide) { MenuOrder(scroll, visible) }
-                LaunchedEffect(order, ready) { if (ready) order.cancel() }
-                fun commitOrder() {
-                    if (order.rows == visible) return
-                    // Keep the other category in its original slots.
-                    val next = menus.toMutableList()
-                    visible.forEachIndexed { i, slot -> next[slot.index] = order.rows[i].value }
-                    saveMenus(next)
-                }
-                val typeName = if (showWheels) "环形工具轮" else "列表菜单"
-                val settings: @Composable (NestedCorners) -> Unit = { corners ->
-                    MenuSettings(profile, ready, corners, wide, showWheels, wheels.size, lists.size,
-                        onSelect = { showWheels = it }) { value ->
-                        onUpdate({ it.copy(preferStylus = value) }, {})
+    val issue = editing?.let { if (name.isBlank()) "请输入条目名称。" else it.actionIssue() }
+
+    fun saveEntry(done: () -> Unit = {}) {
+        if (!ready || editing == null || menu == null || issue != null) return
+        val entry = MenuEntry(editing.id, name.trim(), icon, editing.action(), enabled, slot)
+        val items = if (original == null) menu.items + entry else menu.items.map { if (it.id == entry.id) entry else it }
+        replace(menu.copy(items = items)) {
+            clearEntry()
+            done()
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+        val wide = maxWidth >= 840.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val libraryWidth = (maxWidth * .25f).coerceIn(228.dp, 336.dp)
+        val propertiesWidth = (maxWidth * .33f).coerceIn(300.dp, 420.dp)
+        val root = editing == null && (wide || selected == null || selected != menu?.id)
+        WorkspaceBackHandler { back(wide) }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (root) {
+                WorkspacePageHeader(Page.MENUS)
+            } else {
+                WorkbenchBackBar(when {
+                    editing != null -> if (original == null) "添加条目" else "编辑条目"
+                    menu?.wheel == true -> "环形工具轮"
+                    else -> "列表菜单"
+                }, ready, onBack = { back(wide) })
+            }
+            pageStatus()
+            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (wide || root) {
+                    val canChangeMenu = ready && editing == null
+                    val scroll = if (showWheels) wheelState else listState
+                    val order = remember(scroll, menus, wide) { MenuOrder(scroll, visible) }
+                    LaunchedEffect(order, canChangeMenu) { if (canChangeMenu) order.cancel() }
+                    fun commitOrder() {
+                        if (order.rows == visible) return
+                        // Keep the other category in its original slots.
+                        val next = menus.toMutableList()
+                        visible.forEachIndexed { i, position -> next[position.index] = order.rows[i].value }
+                        saveMenus(next)
                     }
-                    if (showWheels && onConfigureGyro != null) {
-                        MenuGyroSetup(ready) { onConfigureGyro(null) }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (wide) Box(Modifier.width(settingsWidth).verticalScroll(rememberScrollState())) {
-                        ManagementPanel { settings(it) }
-                    }
-                    ManagementPanel(Modifier.weight(1f), padding = 16.dp) { corners ->
-                        val create: () -> Unit = { prompt = if (showWheels) MenuPrompt.WHEEL else MenuPrompt.LIST }
-                        if (wide) MenuHeading(typeName, ready, corners, create)
-                        LazyColumn(state = scroll,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (!wide) item {
-                                settings(corners)
-                                MenuHeading(typeName, ready, corners, create)
-                            }
-                            if (visible.isEmpty()) item {
-                                Column(Modifier.fillMaxWidth().padding(20.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(if (showWheels) Icons.Outlined.DonutLarge else Icons.AutoMirrored.Outlined.List,
-                                        null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.secondary)
-                                    SupportingText("暂无$typeName，点击「新建」添加。")
+                    val size = if (wide) Modifier.width(libraryWidth) else Modifier.weight(1f)
+                    ManagementPanel(size.fillMaxHeight(), padding = 12.dp) { corners ->
+                        val typeName = if (showWheels) "环形工具轮" else "列表菜单"
+                        LazyColumn(state = scroll, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                MenuSettings(profile, canChangeMenu, corners, wide, showWheels, wheels.size, lists.size,
+                                    onSelect = {
+                                        if (it != showWheels) {
+                                            selected = null
+                                            showWheels = it
+                                        }
+                                    }) { value -> onUpdate({ it.copy(preferStylus = value) }, {}) }
+                                if (!wide && showWheels && onConfigureGyro != null) {
+                                    MenuGyroSetup(canChangeMenu) { onConfigureGyro(null) }
+                                }
+                                MenuHeading(if (wide) "我的菜单" else typeName, canChangeMenu, corners) {
+                                    prompt = if (showWheels) MenuPrompt.WHEEL else MenuPrompt.LIST
                                 }
                             }
+                            if (visible.isEmpty()) item { SupportingText("暂无$typeName，点击「新建」添加。") }
                             itemsIndexed(order.rows, key = { _, entry -> entry.value.id }) { index, entry ->
                                 val item = entry.value
                                 val dragging = order.draggedId == item.id
@@ -199,124 +223,150 @@ internal fun MenuManager(
                                     translationY = order.translation()
                                     shadowElevation = 6.dp.toPx()
                                 } else Modifier.animateItem()
-                                MenuCard(item, profile.references(item), ready, placement, corners,
+                                MenuCard(item, profile.references(item), canChangeMenu, placement, corners,
+                                    active = wide && item.id == menu?.id,
                                     handle = if (visible.size > 1) {
-                                        { MenuDragHandle(item, index, order, ready, ::commitOrder) }
+                                        { MenuDragHandle(item, index, order, canChangeMenu, ::commitOrder) }
                                     } else null,
                                     onOpen = { selected = item.id },
                                     onEnabled = { replace(item.copy(enabled = it)) })
                             }
-                            if (!wide) item { SupportingText(MenuBindingHint) }
+                            item { SupportingText(MenuBindingHint) }
                         }
                     }
                 }
-            }
-        } else {
-            WorkbenchBackBar(when {
-                editing != null -> if (original == null) "添加条目" else "编辑条目"
-                menu.wheel -> "环形工具轮"
-                else -> "列表菜单"
-            }, ready, onBack = ::back)
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val wide = maxWidth.value / LocalDensity.current.fontScale >= 740f
-                val preview: @Composable () -> Unit = {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val shown = if (editing == null) menu else {
-                            val entry = MenuEntry(editing.id, name.ifBlank { "新条目" }, icon,
-                                if (editing.actionIssue() == null) editing.action() else null, enabled, slot)
-                            menu.copy(items = if (original == null) menu.items + entry else
-                                menu.items.map { if (it.id == entry.id) entry else it })
-                        }
-                        MenuFace(shown, group, true, { if (ready && editing == null) group = it }, ::openEntry,
-                            if (menu.wheel) Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f)
-                            else Modifier.widthIn(max = 380.dp).fillMaxWidth())
-                        if (editing == null) SupportingText(if (menu.wheel) "点击内圈切换分组，点击外圈编辑槽位。" else "点击条目编辑或调整顺序。")
-                    }
-                }
-                val controls: @Composable () -> Unit = {
-                    if (editing == null) {
-                        SectionTitle(menu.name)
-                        MenuSwitch("启用菜单", menu.enabled, ready) { replace(menu.copy(enabled = it)) }
-                        if (menu.wheel) {
-                            MenuSwitch("摇杆选择", menu.joystickSelection, ready) { replace(menu.copy(joystickSelection = it)) }
-                            SupportingText("拨动左摇杆选择，回中或按 A/L3 确认，L1/R1 切换分组，B 取消。")
-                            SupportingText("K 档键盘模式需先在「诊断与校准」录入摇杆四个方向和 L/R/B 实体键位。")
-                            if (onConfigureGyro != null) {
-                                MenuGyroSetup(ready) { onConfigureGyro(menu) }
-                            }
-                            TextButton({ prompt = MenuPrompt.GROUP }, enabled = ready) {
-                                Text("重命名分组 · ${menu.groups[group]}")
-                            }
-                        } else {
-                            MenuSwitch("执行后保留菜单", menu.keepOpen, ready) { replace(menu.copy(keepOpen = it)) }
-                            SupportingText("触屏录制、系统动作和键盘宏执行前会关闭菜单。")
-                        }
-                        FlowRow {
-                            TextButton({ prompt = MenuPrompt.RENAME }, enabled = ready) { Text("重命名") }
-                            TextButton({
-                                val copy = menu.copy(id = newId(), name = "${menu.name} 副本",
-                                    items = menu.items.map { it.copy(id = newId()) })
-                                saveMenus(menus + copy) { selected = copy.id }
-                            }, enabled = ready) { Text("复制") }
-                            TextButton({ prompt = MenuPrompt.DELETE }, enabled = ready && profile.references(menu) == 0) {
-                                Text("删除菜单")
-                            }
-                        }
-                        if (profile.references(menu) > 0) SupportingText("已有 ${profile.references(menu)} 个映射引用，解除绑定后可删除。")
-                    } else {
-                        val issue = if (name.isBlank()) "请输入条目名称。" else editing.actionIssue()
-                        val index = menu.items.indexOfFirst { it.id == editing.id }
-                        if (menu.wheel) SupportingText("${menu.groups[group]} · 第 ${(requireNotNull(slot) % 8) + 1} 格")
-                        OutlinedTextField(name, { name = it; dirty = true }, Modifier.fillMaxWidth(),
-                            enabled = ready, singleLine = true, label = { Text("条目名称") })
-                        MenuSwitch("启用条目", enabled, ready) { enabled = it; dirty = true }
-                        if (menu.wheel) FlowRow {
-                            val importedIcon = original?.icon?.takeUnless { it in menuIcons }
-                            val icons = if (importedIcon == null) menuIcons else menuIcons + (importedIcon to menuIcon(importedIcon))
-                            icons.forEach { (key, image) ->
-                                IconToggleButton(icon == key, { icon = key; dirty = true }, enabled = ready) {
-                                    Icon(image, key)
-                                }
-                            }
-                        }
-                        HorizontalDivider()
-                        MenuEntryActionEditor(editing, apps, ready, access, { updated ->
-                            if (name.isBlank() && updated.kind == ActionKind.KEYS && updated.source != editing.source) {
-                                updated.source?.let { name = it.name }
-                            }
-                            draft = updated
-                            dirty = true
-                        },
-                            onSelectApp, { target, layout ->
-                                onRecord(target, layout) { variant ->
-                                    draft = editing.copy(variants = editing.variants.filterNot { it.layout == layout } + variant)
-                                    dirty = true
-                                }
-                            }, onTestTouch)
-                        if (issue != null) SupportingText(issue)
-                        FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
-                            Button({
-                                val entry = MenuEntry(editing.id, name.trim(), icon, editing.action(), enabled, slot)
-                                val items = if (index < 0) menu.items + entry else menu.items.toMutableList().apply { set(index, entry) }
-                                replace(menu.copy(items = items)) { draft = null }
-                            }, enabled = ready && issue == null) { Text("保存条目") }
-                            if (original != null) {
-                                if (!menu.wheel) MoveButtons(index, menu.items.size, ready) {
-                                    replace(menu.copy(items = menu.items.move(index, it)))
-                                }
-                                TextButton({ prompt = MenuPrompt.REMOVE }, enabled = ready) { Text("删除条目") }
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (wide) Box(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(8.dp)) { preview() }
+                if (menu == null && wide) {
                     ManagementPanel(Modifier.weight(1f).fillMaxHeight()) {
-                        key(editing?.id) {
-                            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(if (showWheels) Icons.Outlined.DonutLarge else Icons.AutoMirrored.Outlined.List,
+                                null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
+                            TextButton({ prompt = if (showWheels) MenuPrompt.WHEEL else MenuPrompt.LIST }, enabled = ready) {
+                                Text(if (showWheels) "新建环形工具轮" else "新建列表菜单")
+                            }
+                            if (showWheels && onConfigureGyro != null) MenuGyroSetup(ready) { onConfigureGyro(null) }
+                        }
+                    }
+                }
+                if (menu != null && (wide || !root)) {
+                    val preview: @Composable () -> Unit = {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val shown = if (editing == null) menu else {
+                                val entry = MenuEntry(editing.id, name.ifBlank { "新条目" }, icon,
+                                    if (editing.actionIssue() == null) editing.action() else null, enabled, slot)
+                                menu.copy(items = if (original == null) menu.items + entry else
+                                    menu.items.map { if (it.id == entry.id) entry else it })
+                            }
+                            MenuFace(shown, group, true, { if (ready && editing == null) group = it }, ::openEntry,
+                                if (menu.wheel) Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f)
+                                else Modifier.widthIn(max = 380.dp).fillMaxWidth(),
+                                selectedSlot = if (menu.wheel) slot?.rem(8) else shown.items.indexOfFirst { it.id == editing?.id }.takeIf { it >= 0 })
+                            if (editing == null) SupportingText(if (menu.wheel) "点击内圈切换分组，点击外圈编辑槽位。" else "点击条目编辑或调整顺序。")
+                        }
+                    }
+                    val controls: @Composable () -> Unit = {
+                        if (editing == null) {
+                            SectionTitle(if (wide) "菜单属性" else menu.name)
+                            MenuSwitch("启用菜单", menu.enabled, ready) { replace(menu.copy(enabled = it)) }
+                            if (menu.wheel) {
+                                MenuSwitch("摇杆选择", menu.joystickSelection, ready) { replace(menu.copy(joystickSelection = it)) }
+                                SupportingText("拨动左摇杆选择，回中或按 A/L3 确认，L1/R1 切换分组，B 取消。")
+                                SupportingText("K 档键盘模式需先在「设备与连接 → 诊断与校准」录入摇杆四个方向和 L/R/B 实体键位。")
+                                if (onConfigureGyro != null) {
+                                    val explicit = menu.id == selected
+                                    MenuGyroSetup(ready, explicit) { onConfigureGyro(menu.takeIf { explicit }) }
+                                    if (wide && explicit) {
+                                        TextButton({ onConfigureGyro(null) }, enabled = ready) { Text("全局陀螺仪设置") }
+                                    }
+                                }
+                                TextButton({ prompt = MenuPrompt.GROUP }, enabled = ready) {
+                                    Text("重命名分组 · ${menu.groups[group]}")
+                                }
+                            } else {
+                                MenuSwitch("执行后保留菜单", menu.keepOpen, ready) { replace(menu.copy(keepOpen = it)) }
+                                SupportingText("触屏录制、系统动作和键盘宏执行前会关闭菜单。")
+                            }
+                            FlowRow {
+                                TextButton({ prompt = MenuPrompt.RENAME }, enabled = ready) { Text("重命名") }
+                                TextButton({
+                                    val copy = menu.copy(id = newId(), name = "${menu.name} 副本",
+                                        items = menu.items.map { it.copy(id = newId()) })
+                                    saveMenus(menus + copy) { selected = copy.id }
+                                }, enabled = ready) { Text("复制") }
+                                TextButton({ prompt = MenuPrompt.DELETE }, enabled = ready && profile.references(menu) == 0) {
+                                    Text("删除菜单")
+                                }
+                            }
+                            if (profile.references(menu) > 0) SupportingText("已有 ${profile.references(menu)} 个映射引用，解除绑定后可删除。")
+                        } else {
+                            val index = menu.items.indexOfFirst { it.id == editing.id }
+                            if (menu.wheel) SupportingText("${menu.groups[group]} · 第 ${(requireNotNull(slot) % 8) + 1} 格")
+                            OutlinedTextField(name, { name = it; dirty = true }, Modifier.fillMaxWidth(),
+                                enabled = ready, singleLine = true, label = { Text("条目名称") })
+                            MenuSwitch("启用条目", enabled, ready) { enabled = it; dirty = true }
+                            if (menu.wheel) FlowRow {
+                                val importedIcon = original?.icon?.takeUnless { it in menuIcons }
+                                val icons = if (importedIcon == null) menuIcons else menuIcons + (importedIcon to menuIcon(importedIcon))
+                                icons.forEach { (key, image) ->
+                                    IconToggleButton(icon == key, { icon = key; dirty = true }, enabled = ready,
+                                        colors = IconButtonDefaults.iconToggleButtonColors(
+                                            checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )) { Icon(image, key) }
+                                }
+                            }
+                            HorizontalDivider()
+                            MenuEntryActionEditor(editing, apps, ready, access, { updated ->
+                                if (name.isBlank() && updated.kind == ActionKind.KEYS && updated.source != editing.source) {
+                                    updated.source?.let { name = it.name }
+                                }
+                                draft = updated
+                                dirty = true
+                            },
+                                onSelectApp, { target, layout ->
+                                    onRecord(target, layout) { variant ->
+                                        draft = editing.copy(variants = editing.variants.filterNot { it.layout == layout } + variant)
+                                        dirty = true
+                                    }
+                                }, onTestTouch)
+                            if (original != null) {
+                                FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
+                                    if (!menu.wheel) MoveButtons(index, menu.items.size, ready) {
+                                        replace(menu.copy(items = menu.items.move(index, it)))
+                                    }
+                                    TextButton({ prompt = MenuPrompt.REMOVE }, enabled = ready,
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                                        Text("删除条目")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (wide) {
+                        ManagementPanel(Modifier.weight(1f).fillMaxHeight(), padding = 12.dp) {
+                            SectionTitle(if (menu.wheel) "实时预览 · ${menu.name}" else "实时预览")
+                            key(menu.id) {
+                                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.Center) { preview() }
+                            }
+                        }
+                    }
+                    val propertySize = if (wide) Modifier.width(propertiesWidth) else Modifier.weight(1f)
+                    ManagementPanel(propertySize.fillMaxHeight()) {
+                        key(menu.id, editing?.id) {
+                            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 if (!wide && editing == null) preview()
                                 controls()
+                            }
+                            if (editing != null) {
+                                HorizontalDivider()
+                                if (issue != null) SupportingText(issue)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton({ back(wide) }, enabled = ready) { Text("取消") }
+                                    Button({ saveEntry() }, enabled = ready && issue == null) { Text("保存条目") }
+                                }
                             }
                         }
                     }
@@ -333,6 +383,7 @@ internal fun MenuManager(
             else -> null
         }
         var text by rememberSaveable(request) { mutableStateOf(initial.orEmpty()) }
+        val leaving = request == MenuPrompt.DISCARD || request == MenuPrompt.DISCARD_AND_CLOSE
         val title = when (request) {
             MenuPrompt.WHEEL -> "新建环形工具轮"
             MenuPrompt.LIST -> "新建列表菜单"
@@ -340,11 +391,11 @@ internal fun MenuManager(
             MenuPrompt.GROUP -> "重命名分组"
             MenuPrompt.DELETE -> "删除「${menu?.name}」及全部条目？"
             MenuPrompt.REMOVE -> "删除「${original?.name}」？"
-            MenuPrompt.DISCARD -> "放弃未保存的条目修改？"
-            MenuPrompt.DISCARD_AND_CLOSE -> "放弃未保存的条目修改并关闭菜单？"
+            MenuPrompt.DISCARD, MenuPrompt.DISCARD_AND_CLOSE -> "保存条目修改？"
         }
         KeyWeaveFormDialog(onDismissRequest = { prompt = null }, title = title,
             text = {
+                if (leaving) Text(issue ?: "当前条目有未保存的修改。")
                 if (initial != null) OutlinedTextField(
                     text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("名称") },
                 )
@@ -358,8 +409,11 @@ internal fun MenuManager(
                             val created = ActionMenu(newId(), value, request == MenuPrompt.WHEEL)
                             saveMenus(menus + created) { selected = created.id }
                         }
-                        MenuPrompt.DISCARD -> draft = null
-                        MenuPrompt.DISCARD_AND_CLOSE -> onBack()
+                        MenuPrompt.DISCARD -> clearEntry()
+                        MenuPrompt.DISCARD_AND_CLOSE -> {
+                            clearEntry()
+                            onBack()
+                        }
                         MenuPrompt.RENAME -> menu?.let { replace(it.copy(name = value)) }
                         MenuPrompt.GROUP -> menu?.let {
                             replace(it.copy(groups = it.groups.toMutableList().apply { set(group, value) }))
@@ -368,12 +422,20 @@ internal fun MenuManager(
                             saveMenus(menus - menu) { selected = null }
                         }
                         MenuPrompt.REMOVE -> if (menu != null && original != null) {
-                            replace(menu.copy(items = menu.items - original)) { draft = null }
+                            replace(menu.copy(items = menu.items - original)) { clearEntry() }
                         }
                     }
-                }, enabled = ready && (initial == null || text.isNotBlank())) { Text("确认") }
+                }, enabled = ready && (initial == null || text.isNotBlank())) {
+                    Text(if (leaving) "放弃更改" else "确认")
+                }
+                if (leaving) {
+                    Button({
+                        prompt = null
+                        saveEntry { if (request == MenuPrompt.DISCARD_AND_CLOSE) onBack() }
+                    }, enabled = ready && issue == null) { Text("保存并继续") }
+                }
             },
-            dismissButton = { TextButton({ prompt = null }) { Text("取消") } },
+            dismissButton = { TextButton({ prompt = null }) { Text(if (leaving) "继续编辑" else "取消") } },
         )
     }
 }
@@ -381,8 +443,9 @@ internal fun MenuManager(
 private const val MenuBindingHint = "在映射的执行动作中选择「环形工具轮」或「自定义菜单」即可绑定。"
 
 @Composable
-private fun MenuGyroSetup(ready: Boolean, onClick: () -> Unit) {
+private fun MenuGyroSetup(ready: Boolean, forMenu: Boolean = false, onClick: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!forMenu) SupportingText("全局陀螺仪设置")
         OutlinedButton(onClick = onClick, enabled = ready, modifier = Modifier.fillMaxWidth()) {
             Text("陀螺仪选择")
         }
@@ -405,12 +468,11 @@ private fun MenuSettings(
         val category: @Composable (Boolean, Modifier, Boolean) -> Unit = { wheel, modifier, showIcon ->
             val active = wheel == showWheels
             val colors = MaterialTheme.colorScheme
-            val tint = if (wheel) colors.primary else colors.tertiary
             val button = corners.child(MaterialTheme.shapes.medium)
-            Surface(onClick = { onSelect(wheel) }, shape = button.shape,
+            Surface(onClick = { onSelect(wheel) }, enabled = ready, shape = button.shape,
                 modifier = modifier.then(button.modifier).semantics { selected = active },
-                color = if (active) tint.copy(alpha = .16f) else colors.surfaceContainerLow,
-                contentColor = if (active) tint else colors.onSurfaceVariant) {
+                color = if (active) colors.primaryContainer else colors.surfaceContainerLow,
+                contentColor = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant) {
                 Row(Modifier.heightIn(min = 48.dp).padding(horizontal = if (wide) 14.dp else 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (showIcon) Icon(if (wheel) Icons.Outlined.DonutLarge else Icons.AutoMirrored.Outlined.List,
@@ -439,7 +501,6 @@ private fun MenuSettings(
         if (wide) {
             HorizontalDivider(Modifier.padding(top = 6.dp))
             MenuSwitch("优先在笔尖位置弹出", profile.preferStylus, ready, onStylus)
-            SupportingText(MenuBindingHint)
         }
     }
 }
@@ -558,16 +619,19 @@ private fun MenuDragHandle(menu: ActionMenu, index: Int, order: MenuOrder, ready
 @Composable
 private fun MenuCard(
     menu: ActionMenu, references: Int, ready: Boolean,
-    modifier: Modifier, corners: NestedCorners,
+    modifier: Modifier, corners: NestedCorners, active: Boolean,
     handle: (@Composable () -> Unit)?, onOpen: () -> Unit, onEnabled: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val card = corners.child(MaterialTheme.shapes.medium)
+    val background = if (active) colors.primaryContainer else colors.surfaceContainerLow
     Surface(modifier = modifier.fillMaxWidth().then(card.modifier), shape = card.shape,
-        color = colors.surfaceContainerLow) {
+        color = background) {
         BoxWithConstraints {
-            val controlsWidth = if (handle != null) 176.dp else 120.dp
-            val stacked = maxWidth < controlsWidth + 140.dp * LocalDensity.current.fontScale
+            val controlsWidth = if (handle != null) 120.dp else 64.dp
+            val fontScale = LocalDensity.current.fontScale
+            val stacked = maxWidth < controlsWidth + 114.dp * fontScale
+            val showIcon = maxWidth >= controlsWidth + 186.dp * fontScale
             val actions: @Composable () -> Unit = {
                 Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     handle?.invoke()
@@ -577,18 +641,20 @@ private fun MenuCard(
             }
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(onClick = onOpen, enabled = ready, modifier = Modifier.weight(1f),
-                        color = colors.surfaceContainerLow) {
+                    Surface(onClick = onOpen, enabled = ready, modifier = Modifier.weight(1f).semantics { selected = active },
+                        color = background) {
                         Row(Modifier.padding(14.dp).alpha(if (menu.enabled) 1f else .6f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val tint = if (menu.wheel) colors.primary else colors.tertiary
-                            Surface(shape = CircleShape, color = tint.copy(alpha = .12f)) {
-                                Icon(if (menu.wheel) Icons.Outlined.DonutLarge else Icons.AutoMirrored.Outlined.List,
-                                    null, Modifier.padding(10.dp).size(22.dp), tint = tint)
+                            if (showIcon) {
+                                Surface(shape = CircleShape, color = colors.primary.copy(alpha = .12f)) {
+                                    Icon(if (menu.wheel) Icons.Outlined.DonutLarge else Icons.AutoMirrored.Outlined.List,
+                                        null, Modifier.padding(10.dp).size(22.dp), tint = colors.primary)
+                                }
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(menu.name, style = MaterialTheme.typography.titleMedium, fontSize = 16.sp,
+                                    color = if (active) colors.onPrimaryContainer else colors.onSurface,
                                     fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text("${menu.items.size} 项 · $references 个绑定", fontSize = 13.sp,
                                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -605,7 +671,7 @@ private fun MenuCard(
 
 @Composable
 private fun MenuSwitch(title: String, value: Boolean, ready: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(value, enabled = ready, role = Role.Switch, onValueChange = onChange),
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value, enabled = ready, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         Switch(value, null, enabled = ready)

@@ -387,7 +387,7 @@ private fun CustomControlFace(
     }
 }
 
-private fun CustomDeviceControl.slotFor(key: InputControl.Key): CustomSignalSlot? =
+internal fun CustomDeviceControl.slotFor(key: InputControl.Key): CustomSignalSlot? =
     CustomSignalSlot.entries.firstOrNull { slot ->
         val bound = signal(slot) ?: return@firstOrNull false
         if (bound.scanCode > 0) bound.scanCode == key.scanCode else bound.keyCode == key.keyCode
