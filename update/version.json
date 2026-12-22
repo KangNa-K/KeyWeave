@@ -1,8 +1,8 @@
 {
-  "versionCode": 66,
-  "versionName": "1.9.3",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/916819570",
-  "sha256": "94000ae28c6dfd8e48c0fca103692d8a91859aefd36b7e1254cd096fbf366b35",
-  "size": 2352547,
-  "notes": "# KeyWeave 1.9.3\n\n- 新建普通按键映射采用键盘行为，支持点击、持续按住、自动重复和松开。纯修饰键会保持到松手。\n- 简化映射编辑和总览。特殊输出、双击、长按和触发方式收进高级设置。\n- 工作台方案菜单新增批量转换，可预览并选择要转换的旧映射。\n- 新增 ShanWan Q37 Pro 设备图与键位校准，更新 Micro 和 Q36 Pro 设备图。\n\n已有映射保留原有输出方式。若更新后键盘输出服务未就绪，可在应用内重新连接 Shizuku。\n"
+  "versionCode": 67,
+  "versionName": "1.9.4",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/920797239",
+  "sha256": "49612cc1f2b1fae6bc8244906e14125fa1d9b5cc630d74bff32fb135899f1a63",
+  "size": 2353491,
+  "notes": "# KeyWeave 1.9.4\n\n- 修复同一实体按键配置双击后，持续按住、键盘保持与长按输出之间的冲突。\n- 持续输出从第一次按下开始，在物理松开时释放；切换到长按动作时先释放普通动作。\n- 双击候选不再重复启动普通输出，延迟确认的 A/B 单击会完整执行按下与松开动作。\n"
 }
