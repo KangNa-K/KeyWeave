@@ -1,8 +1,8 @@
 {
-  "versionCode": 68,
-  "versionName": "1.9.5",
-  "sha256": "26ca69c2b9b1a63bad15fd08052f86763038c7fc58f9ff4ca9a9a8200431ca23",
-  "size": 2355135,
-  "notes": "# KeyWeave 1.9.5\n\n- 修复 Android 已识别 TourBox、应用却可能搜不到设备的问题，改善 Lite BT、Elite Plus 等机型的蓝牙连接与重连。\n- 配对认证失败后暂停自动重连并提示处理方法，避免反复弹出系统 PIN 码错误。\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/921972582"
+  "versionCode": 69,
+  "versionName": "1.9.6",
+  "sha256": "70083edd837336030e1f4e0068d8b364eef69d3a7d9f5637c89aab174c4e2e97",
+  "size": 2359491,
+  "notes": "# KeyWeave 1.9.6\n\n- TourBox 蓝牙连接会等待系统配对完成，并在上一次连接释放后再连接，减少 Lite BT、Elite Plus 等设备反复重连的问题。\n- 普通掉线会逐步延长重试间隔。遇到配对认证错误会暂停自动重连，可在系统蓝牙设置中处理后手动连接。\n- 在 TourBox 连接页展开「蓝牙诊断」，可查看并复制系统键盘、配对和专用通道状态，以及最近的失败步骤。\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/922291705"
 }
