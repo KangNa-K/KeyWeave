@@ -1,8 +1,8 @@
 {
-  "versionCode": 67,
-  "versionName": "1.9.4",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/920797239",
-  "sha256": "49612cc1f2b1fae6bc8244906e14125fa1d9b5cc630d74bff32fb135899f1a63",
-  "size": 2353491,
-  "notes": "# KeyWeave 1.9.4\n\n- 修复同一实体按键配置双击后，持续按住、键盘保持与长按输出之间的冲突。\n- 持续输出从第一次按下开始，在物理松开时释放；切换到长按动作时先释放普通动作。\n- 双击候选不再重复启动普通输出，延迟确认的 A/B 单击会完整执行按下与松开动作。\n"
+  "versionCode": 68,
+  "versionName": "1.9.5",
+  "sha256": "26ca69c2b9b1a63bad15fd08052f86763038c7fc58f9ff4ca9a9a8200431ca23",
+  "size": 2355135,
+  "notes": "# KeyWeave 1.9.5\n\n- 修复 Android 已识别 TourBox、应用却可能搜不到设备的问题，改善 Lite BT、Elite Plus 等机型的蓝牙连接与重连。\n- 配对认证失败后暂停自动重连并提示处理方法，避免反复弹出系统 PIN 码错误。\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/921972582"
 }
