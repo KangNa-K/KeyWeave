@@ -45,8 +45,10 @@ internal class TourBoxBleController(
     private val adapter get() = bluetoothManager?.adapter
     private val powerManager = appContext.getSystemService(PowerManager::class.java)
     private val keyguard = appContext.getSystemService(KeyguardManager::class.java)
+    private var diagnostics = TourBoxBleDiagnostics()
     private var reconnectDevice: BleDevice? = null
     private var activeSession: Session? = null
+    private var closingGatt: BluetoothGatt? = null
     private var enabled = false
     private var closed = false
     private var reconnectAttempts = 0
@@ -71,6 +73,7 @@ internal class TourBoxBleController(
                     if (peer.address != address) return
                     val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
                     val keyMissing = intent.action == BluetoothDevice.ACTION_KEY_MISSING
+                    diagnostics = diagnostics.copy(bond = if (keyMissing) BluetoothDevice.ERROR else state)
                     if (keyMissing || state == BluetoothDevice.BOND_NONE) {
                         pairingFailed(if (keyMissing) "系统缺少配对密钥" else "系统配对已中断")
                     } else if (state == BluetoothDevice.BOND_BONDED) {
@@ -106,6 +109,7 @@ internal class TourBoxBleController(
         endSession()
         enabled = true
         reconnectDevice = null
+        diagnostics = TourBoxBleDiagnostics(stage = "搜索设备")
         reconnectAttempts = 0
         val session = Session(automatic = false)
         activeSession = session
@@ -161,16 +165,21 @@ internal class TourBoxBleController(
     private fun screenUnlocked(): Boolean = powerManager?.isInteractive == true && keyguard?.isKeyguardLocked == false
 
     private fun canAutoReconnect(): Boolean = !closed && enabled && activeSession == null && reconnectDevice != null &&
-        reconnectAttempts < RECONNECT_DELAYS_MS.size && screenUnlocked() && missingConnectPermissionMessage() == null &&
+        TourBoxReconnect.delayMillis(reconnectAttempts) != null && screenUnlocked() && missingConnectPermissionMessage() == null &&
         isBluetoothOn() && appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
 
     private fun scheduleReconnect() {
         cancelReconnect()
-        if (canAutoReconnect()) mainHandler.postDelayed(reconnect, RECONNECT_DELAYS_MS[reconnectAttempts])
+        if (!canAutoReconnect()) return
+        val delay = TourBoxReconnect.delayMillis(reconnectAttempts) ?: return
+        diagnostics = diagnostics.copy(retrySeconds = delay / 1000)
+        mainHandler.postDelayed(reconnect, delay)
+        report("将在 ${delay / 1000} 秒后重连 TourBox。")
     }
 
     private fun cancelReconnect() {
         mainHandler.removeCallbacks(reconnect)
+        diagnostics = diagnostics.copy(retrySeconds = null)
     }
 
     private fun pairingFailed(detail: String) {
@@ -181,15 +190,25 @@ internal class TourBoxBleController(
 
     private fun pauseReconnect() {
         cancelReconnect()
-        val session = activeSession ?: return
-        if (session.automatic && !session.isReady) endSession("解锁屏幕后继续重连 TourBox。")
+        val session = activeSession
+        if (reconnectDevice != null && (session == null || session.automatic && !session.isReady)) {
+            endSession("解锁屏幕后继续重连 TourBox。")
+        }
     }
 
     private fun endSession(message: String? = null) {
         val session = activeSession
         activeSession = null
         session?.dispose()
-        if (message != null) report(message)
+        if (message != null) {
+            diagnostics = diagnostics.copy(
+                error = message,
+                retrySeconds = null,
+                retrying = false,
+                retryPaused = reconnectDevice == null || TourBoxReconnect.delayMillis(reconnectAttempts) == null,
+            )
+            report(message)
+        }
     }
 
     private fun report(
@@ -199,6 +218,7 @@ internal class TourBoxBleController(
         connecting: Boolean = false,
     ) = onStatus(TourBoxStatus(
         text, connected = device != null, device = device, hapticWriteFailed = hapticWriteFailed, connecting = connecting,
+        bleDiagnostics = diagnostics,
     ))
 
     private fun missingConnectPermissionMessage(): String? =
@@ -236,13 +256,24 @@ internal class TourBoxBleController(
         private var scanner: BluetoothLeScanner? = null
         private var gatt: BluetoothGatt? = null
         private var pendingBond: (() -> Unit)? = null
+        private var waitingForClose: BluetoothDevice? = null
+        private var disconnected = false
+        private var readySince: Long? = null
         var peerAddress: String? = null
             private set
 
-        // Let Android finish pairing before opening the link or writing setup packets.
+        private fun progress(stage: String) {
+            diagnostics = diagnostics.copy(stage = stage)
+            report("$stage…", connecting = true)
+        }
+
+        // The system keyboard may start pairing at any point during GATT setup.
         private fun afterBond(peer: BluetoothDevice, action: () -> Unit) {
-            if (peer.bondState == BluetoothDevice.BOND_BONDING) {
+            val bond = peer.bondState
+            diagnostics = diagnostics.copy(bond = bond)
+            if (bond == BluetoothDevice.BOND_BONDING) {
                 pendingBond = action
+                progress("等待系统配对")
                 schedule(45_000L) { pairingFailed("等待系统配对超时") }
             } else {
                 action()
@@ -280,19 +311,27 @@ internal class TourBoxBleController(
         }
 
         private val gattCallback = object : BluetoothGattCallback() {
-            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) =
-                postGatt(gatt) {
-                    when {
-                        TourBoxBleLink.authenticationFailed(status, connection = true) ->
-                            pairingFailed("建立连接，状态 $status")
-                        status != BluetoothGatt.GATT_SUCCESS ->
-                            fail("TourBox 蓝牙连接异常（$status）。请检查设备电源后重试。")
-                        newState == BluetoothProfile.STATE_DISCONNECTED ->
-                            fail("TourBox 已断开。请确认设备已开机，再重新连接。")
-                        newState == BluetoothProfile.STATE_CONNECTED && step == Step.LINK ->
-                            discoverServices(gatt)
-                    }
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                mainHandler.post {
+                    if (newState == BluetoothProfile.STATE_DISCONNECTED) finishClose(gatt)
+                    if (activeSession !== this@Session || this@Session.gatt !== gatt) return@post
+                    disconnected = newState == BluetoothProfile.STATE_DISCONNECTED
+                    bluetoothCall { handleConnectionState(gatt, status, newState) }
                 }
+            }
+
+            private fun handleConnectionState(gatt: BluetoothGatt, status: Int, newState: Int) {
+                when {
+                    TourBoxBleLink.authenticationFailed(status, connection = true) ->
+                        pairingFailed("建立连接，状态 $status")
+                    status != BluetoothGatt.GATT_SUCCESS ->
+                        fail("TourBox 蓝牙连接异常（$status）。请检查设备电源后重试。")
+                    newState == BluetoothProfile.STATE_DISCONNECTED ->
+                        fail("TourBox 已断开。请确认设备已开机，再重新连接。")
+                    newState == BluetoothProfile.STATE_CONNECTED && step == Step.LINK ->
+                        afterBond(gatt.device) { discoverServices(gatt) }
+                }
+            }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) = postGatt(gatt) {
                 if (step != Step.SERVICES) return@postGatt
@@ -332,10 +371,13 @@ internal class TourBoxBleController(
                 packetIndex++
                 step = Step.WRITE_DELAY
                 schedule(delayMs) {
-                    if (packetIndex < initializationPackets.size) writeNextPacket(gatt)
-                    else {
-                        appliedHaptics = initialHaptics
-                        subscribe(gatt)
+                    afterBond(gatt.device) {
+                        if (packetIndex < initializationPackets.size) writeNextPacket(gatt)
+                        else {
+                            appliedHaptics = initialHaptics
+                            diagnostics = diagnostics.copy(commands = "已发送")
+                            subscribe(gatt)
+                        }
                     }
                 }
             }
@@ -355,7 +397,10 @@ internal class TourBoxBleController(
                     }
                     mainHandler.removeCallbacksAndMessages(this@Session)
                     step = Step.READY
-                    reconnectAttempts = 0
+                    readySince = SystemClock.elapsedRealtime()
+                    diagnostics = diagnostics.copy(
+                        stage = "初始化完成", notifications = "已订阅", error = null, retrying = false,
+                    )
                     val connected = checkNotNull(device)
                     reconnectDevice = connected
                     val identity = TourBoxDeviceIdentity.ble(connected.address, connected.name)
@@ -384,7 +429,9 @@ internal class TourBoxBleController(
                 fail("蓝牙已关闭。")
                 return@bluetoothCall
             }
-            openGatt(device, bluetoothAdapter.getRemoteDevice(device.address))
+            val peer = bluetoothManager?.let { TourBoxBleLink.knownDevices(it, device.address) }
+                ?.firstOrNull { it.address == device.address }
+            openGatt(device, peer ?: bluetoothAdapter.getRemoteDevice(device.address))
         }
 
         fun startScan() = bluetoothCall {
@@ -471,6 +518,7 @@ internal class TourBoxBleController(
                 text = "请选择要连接的 TourBox 蓝牙设备。",
                 connected = false,
                 bleCandidates = candidates.values.map { it.first.label },
+                bleDiagnostics = diagnostics,
             )
             onStatus(status)
         }
@@ -483,33 +531,53 @@ internal class TourBoxBleController(
             appliedHaptics = initialHaptics
             initializationPackets = TourBoxProtocol.initializationPackets(initialHaptics)
             stopScan()
+            mainHandler.removeCallbacksAndMessages(this)
             step = Step.LINK
             peerAddress = bluetoothDevice.address
-            val action = if (automatic) "正在重连" else "正在连接并初始化"
-            report("$action $name…", connecting = true)
-            afterBond(bluetoothDevice) {
-                gatt = bluetoothDevice.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-                if (gatt == null) {
-                    fail("无法发起 TourBox 蓝牙连接。请重新开关蓝牙后重试。")
-                } else {
-                    waitForGatt("建立蓝牙连接", timeoutMs = 15_000L)
-                }
+            diagnostics = TourBoxBleDiagnostics(
+                model = TourBoxDeviceIdentity.modelName(name) ?: "TourBox",
+                error = if (automatic) diagnostics.error else null,
+                retrying = automatic,
+            )
+            waitingForClose = bluetoothDevice
+            if (closingGatt == null) resumeAfterClose() else progress("等待上次蓝牙连接释放")
+        }
+
+        fun resumeAfterClose() {
+            val peer = waitingForClose ?: return
+            waitingForClose = null
+            bluetoothCall { afterBond(peer) { connectGatt(peer) } }
+        }
+
+        private fun connectGatt(peer: BluetoothDevice) {
+            progress(if (automatic) "正在重连 TourBox" else "正在连接 TourBox")
+            gatt = peer.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            if (gatt == null) {
+                fail("无法发起 TourBox 蓝牙连接。请重新开关蓝牙后重试。")
+            } else {
+                waitForGatt("建立蓝牙连接", timeoutMs = 15_000L)
             }
         }
 
         private fun discoverServices(gatt: BluetoothGatt) {
             step = Step.SERVICES
+            progress("读取蓝牙服务")
             if (gatt.discoverServices()) waitForGatt("读取蓝牙服务", timeoutMs = 10_000L)
             else fail("无法读取 TourBox 蓝牙服务。请重新连接。")
         }
 
         private fun missingService(missing: String) {
             reconnectDevice = null
-            endSession("设备缺少 $missing。请确认已选择正确的 TourBox 设备和蓝牙通道。")
+            val reason = if (missing.startsWith("FFF0")) {
+                diagnostics = diagnostics.copy(service = "未发现")
+                "设备未提供 FFF0 专用服务。系统键盘连接无法接收专用旋钮事件，请切换蓝牙通道后重新搜索。"
+            } else "设备缺少 $missing。请确认已选择正确的 TourBox 设备和蓝牙通道。"
+            endSession(reason)
         }
 
         private fun prepareInitialization(gatt: BluetoothGatt) {
             val service = gatt.getService(SERVICE_UUID) ?: return missingService("FFF0 专用服务")
+            diagnostics = diagnostics.copy(service = "已发现")
             notifyCharacteristic = service.getCharacteristic(NOTIFY_UUID)
                 ?.takeIf { (it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 }
                 ?: return missingService("FFF1 输入通知")
@@ -522,6 +590,8 @@ internal class TourBoxBleController(
 
         private fun writeNextPacket(gatt: BluetoothGatt) {
             step = Step.WRITING
+            diagnostics = diagnostics.copy(commands = "正在发送 ${packetIndex + 1}/${initializationPackets.size}")
+            progress(initializationAction())
             if (writeCommand(gatt, initializationPackets[packetIndex])) waitForGatt(initializationAction())
             else fail("无法${initializationAction()}。请重新连接 TourBox。")
         }
@@ -602,6 +672,7 @@ internal class TourBoxBleController(
         @Suppress("DEPRECATION")
         private fun subscribe(gatt: BluetoothGatt) {
             step = Step.SUBSCRIBING
+            progress("订阅输入通知")
             if (!gatt.setCharacteristicNotification(notifyCharacteristic, true)) {
                 fail("无法启用 TourBox 输入通知。请重新连接。")
                 return
@@ -634,7 +705,14 @@ internal class TourBoxBleController(
         }
 
         private fun waitForGatt(action: String, timeoutMs: Long = 6_000L) = schedule(timeoutMs) {
-            fail("${action}超时。请检查 TourBox 是否在附近，再重新连接。")
+            if (gatt?.device?.bondState == BluetoothDevice.BOND_BONDING) {
+                diagnostics = diagnostics.copy(bond = BluetoothDevice.BOND_BONDING)
+                progress("等待系统配对（$action）")
+                // Keep the outstanding GATT operation alive. Its callback replaces this deadline.
+                schedule(45_000L) { pairingFailed("$action 超时，系统配对期间未收到响应") }
+            } else {
+                fail("${action}超时。请检查 TourBox 是否在附近，再重新连接。")
+            }
         }
 
         // One deadline or protocol delay at a time, scoped to this connection attempt.
@@ -679,11 +757,26 @@ internal class TourBoxBleController(
         fun dispose() {
             mainHandler.removeCallbacksAndMessages(this)
             releaseBluetooth { stopScan() }
-            gatt?.let { connection ->
-                releaseBluetooth { connection.disconnect() }
-                releaseBluetooth { connection.close() }
+            readySince?.let {
+                reconnectAttempts = TourBoxReconnect.attemptsAfterDisconnect(
+                    reconnectAttempts, SystemClock.elapsedRealtime() - it,
+                )
             }
+            val connection = gatt ?: return
             gatt = null
+            closingGatt = connection
+            if (!disconnected) releaseBluetooth { connection.disconnect() }
+            if (disconnected || closed) finishClose(connection)
+            else mainHandler.postDelayed({ finishClose(connection) }, connection, 1_500L)
+        }
+
+        // A late disconnect must only release its own client. Some stacks never call back.
+        private fun finishClose(connection: BluetoothGatt) {
+            if (closingGatt !== connection) return
+            mainHandler.removeCallbacksAndMessages(connection)
+            releaseBluetooth { connection.close() }
+            closingGatt = null
+            activeSession?.resumeAfterClose()
         }
 
         private fun releaseBluetooth(action: () -> Unit) {
@@ -700,7 +793,6 @@ internal class TourBoxBleController(
     private companion object {
         const val TAG = "TourBoxBleController"
         const val SCAN_TIMEOUT_MS = 10_000L
-        val RECONNECT_DELAYS_MS = longArrayOf(1_000L, 3_000L, 8_000L)
         val SERVICE_UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
         val NOTIFY_UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
         val COMMAND_UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")

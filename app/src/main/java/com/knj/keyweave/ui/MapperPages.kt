@@ -229,7 +229,9 @@ internal fun DevicesPage(
                             onClick = { onAccess(UiAccess.ACCESSIBILITY) }, enabled = ready && !state.accessibility.waiting,
                         ) { Text(state.accessibility.action) }
                     }
-                    if (liveTourBox != null || state.tourBoxConnecting || live.any { it.identity.transport != Transport.HID }) {
+                    if (state.hasTourBoxKeyboard || state.bleDiagnostics != null || state.tourBoxConnecting ||
+                        live.any { it.identity.transport != Transport.HID }
+                    ) {
                         HorizontalDivider()
                         SectionTitle(liveTourBox?.name ?: "TourBox")
                         TourBoxConnectionControls(state, liveTourBox, ready, onDeviceAction) {

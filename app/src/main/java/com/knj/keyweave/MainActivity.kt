@@ -237,6 +237,7 @@ class MainActivity : ComponentActivity(), UiHost {
                 tourBoxStatus = tourBox.text,
                 tourBoxConnected = tourBox.connected,
                 tourBoxConnecting = tourBox.connecting,
+                bleDiagnostics = tourBox.bleDiagnostics,
                 hapticWriteFailed = tourBox.hapticWriteFailed,
                 usbCandidates = tourBox.usbCandidates,
                 bleCandidates = tourBox.bleCandidates,

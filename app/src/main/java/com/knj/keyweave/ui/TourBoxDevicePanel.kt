@@ -2,6 +2,10 @@
 
 package com.knj.keyweave.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -50,7 +55,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.Transport
+import com.knj.keyweave.tourbox.TourBoxBleDiagnostics
 import com.knj.keyweave.tourbox.TourBoxControl
+import com.knj.keyweave.tourbox.TourBoxDeviceIdentity
 
 @Composable
 internal fun TourBoxDiagramPanel(
@@ -216,6 +224,42 @@ private fun TourBoxConnectionOption(
     }
 }
 
+internal val UiState.hasTourBoxKeyboard: Boolean
+    get() = devices.any {
+        it.connected && it.identity.transport == Transport.HID && TourBoxDeviceIdentity.isTourBox(it.identity.name)
+    }
+
+@Composable
+private fun TourBoxBluetoothDiagnostics(state: UiState) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val keyboard = state.hasTourBoxKeyboard
+    if (keyboard && !state.tourBoxConnected) {
+        SupportingText("已识别 TourBox 键盘，专用通道未连接。连接后即可使用 TourBox 按键和旋钮绑定。")
+    }
+    val context = LocalContext.current
+    val diagnostics = state.bleDiagnostics ?: TourBoxBleDiagnostics()
+    val connected = state.tourBoxConnected && state.bleDiagnostics != null
+    val report = diagnostics.summary(keyboard, connected, if (connected) "已启用" else "未安排")
+    FlowRow {
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "收起蓝牙诊断" else "蓝牙诊断")
+        }
+        if (!expanded) return@FlowRow
+        TextButton(onClick = {
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText("TourBox 蓝牙诊断", report))
+        }) { Text("复制诊断") }
+        TextButton(onClick = {
+            try {
+                context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            } catch (_: android.content.ActivityNotFoundException) {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        }) { Text("打开蓝牙设置") }
+    }
+    if (expanded) SupportingText(report)
+}
+
 @Composable
 internal fun TourBoxConnectionControls(
     state: UiState,
@@ -268,11 +312,12 @@ internal fun TourBoxConnectionControls(
                 }
             }
         }
-        if (state.tourBoxConnecting || choosingDevice) {
+        if (state.tourBoxConnecting || choosingDevice || state.bleDiagnostics?.retrySeconds != null) {
             TextButton(onClick = { onDeviceAction(UiDeviceAction.CANCEL_CONNECTION, null) }, enabled = ready) {
-                Text("取消连接")
+                Text(if (state.bleDiagnostics?.retrySeconds != null) "停止重连" else "取消连接")
             }
         }
+        TourBoxBluetoothDiagnostics(state)
     }
 }
 

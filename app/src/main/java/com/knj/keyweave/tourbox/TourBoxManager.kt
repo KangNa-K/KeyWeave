@@ -18,6 +18,7 @@ data class TourBoxStatus(
     val bleCandidates: List<String> = emptyList(),
     val hapticWriteFailed: Boolean = false,
     val connecting: Boolean = false,
+    val bleDiagnostics: TourBoxBleDiagnostics? = null,
 )
 
 data class TourBoxPress(

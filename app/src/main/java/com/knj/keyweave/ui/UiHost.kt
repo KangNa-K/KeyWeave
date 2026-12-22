@@ -13,6 +13,7 @@ import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
 import com.knj.keyweave.model.UsageAggregate
 import com.knj.keyweave.model.UsageFilter
+import com.knj.keyweave.tourbox.TourBoxBleDiagnostics
 import com.knj.keyweave.tourbox.TourBoxPress
 import kotlinx.coroutines.flow.StateFlow
 
@@ -110,6 +111,7 @@ data class UiState(
     val tourBoxStatus: String = "未连接",
     val tourBoxConnected: Boolean = false,
     val tourBoxConnecting: Boolean = false,
+    val bleDiagnostics: TourBoxBleDiagnostics? = null,
     val pressedTourBoxControls: Set<InputControl.TourBox> = emptySet(),
     val latestTourBoxPress: TourBoxPress? = null,
     val hapticWriteFailed: Boolean = false,

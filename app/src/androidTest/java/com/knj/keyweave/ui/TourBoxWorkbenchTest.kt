@@ -20,7 +20,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.TriggerGesture
+import com.knj.keyweave.tourbox.TourBoxBleDiagnostics
 import com.knj.keyweave.tourbox.TourBoxControl
 import com.knj.keyweave.tourbox.TourBoxControl.C1
 import com.knj.keyweave.tourbox.TourBoxControl.KNOB_CCW
@@ -38,6 +42,28 @@ class TourBoxWorkbenchTest {
     val compose = createComposeRule()
 
     private val editRequests = mutableListOf<EditRequest>()
+
+    @Test
+    fun keyboardOnlyShowsSeparateGattStatusAndCanStopScheduledRetry() {
+        val keyboard = DeviceIdentity("hid", "TourBox Lite BT Keyboard", Transport.HID, 6421, 61166)
+        val state = UiState(
+            config = MappingConfig(), devices = listOf(UiDevice(keyboard)),
+            bleDiagnostics = TourBoxBleDiagnostics(error = "连接异常（133）", retrySeconds = 12),
+        )
+        var action: UiDeviceAction? = null
+        compose.setContent {
+            MaterialTheme {
+                TourBoxConnectionControls(state, null, true, { request, _ -> action = request })
+            }
+        }
+        compose.onNodeWithText("蓝牙诊断").performClick()
+        compose.onNodeWithText("系统 TourBox 键盘 · 已识别", substring = true).assertExists()
+        compose.onNodeWithText("GATT · 未就绪", substring = true).assertExists()
+        compose.onNodeWithText("连接异常（133）", substring = true).assertExists()
+        compose.onNodeWithText("复制诊断").performClick()
+        compose.onNodeWithText("停止重连").performClick()
+        compose.runOnIdle { assertEquals(UiDeviceAction.CANCEL_CONNECTION, action) }
+    }
 
     @Test
     fun emptyDetailOnlyShowsPressSlotAndExplicitAddActions() {
