@@ -1,0 +1,201 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
+package com.knj.keyweave.ui
+
+import androidx.compose.runtime.compositionLocalOf
+import com.knj.keyweave.model.ActionMenu
+
+import android.view.KeyEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.knj.keyweave.model.KeyMode
+import com.knj.keyweave.model.OutputAction
+import com.knj.keyweave.model.Rule
+import com.knj.keyweave.model.SendMode
+import com.knj.keyweave.model.ShortcutSource
+import com.knj.keyweave.model.TriggerGesture
+
+internal val RuleRow.displayRule: Rule
+    get() = if (rule.enabled) rule else fallback ?: rule
+
+internal val RuleRow.displayAction: OutputAction get() = displayRule.action
+
+internal fun Rule.outputLabel(menus: List<ActionMenu>): String = when (sendMode) {
+    SendMode.STANDARD -> action.label(menus)
+    SendMode.RELEASE -> "抬起发送 · ${action.label(menus)}"
+    SendMode.AB -> "按下 A · ${action.label(menus)} → 松开 B · ${extraActions.single().label(menus)}"
+    SendMode.ROTATION -> "轮换 · " + actions.joinToString(" → ") { it.label(menus) }
+}
+
+@Composable
+internal fun RuleOutput(rule: Rule, compact: Boolean = false) {
+    if (rule.sendMode == SendMode.STANDARD) ActionOutput(rule.action, compact)
+    else Text(rule.outputLabel(LocalMenus.current), style = if (compact) MaterialTheme.typography.bodyMedium
+        else MaterialTheme.typography.bodyLarge)
+}
+
+internal val RuleRow.bindingStatus: String?
+    get() = when {
+        inherited -> "继承全局"
+        !rule.enabled && fallback != null -> "已停用覆盖 · 继承全局"
+        !rule.enabled -> "已停用"
+        else -> null
+    }
+
+internal val LocalMenus = compositionLocalOf<List<ActionMenu>> { emptyList() }
+
+internal data class BindingPreview(val first: RuleRow, val additional: Int, val description: String)
+
+internal fun List<RuleRow>.bindingPreview(menus: List<ActionMenu> = emptyList()): BindingPreview? {
+    if (isEmpty()) return null
+    val ordered = sortedBy { it.rule.trigger.gesture.ordinal }
+    val description = ordered.joinToString(" · ") { row ->
+        val gesture = row.rule.trigger.gesture
+        val prefix = gesture.label().takeIf { gesture != TriggerGesture.PRESS || size > 1 }
+        listOfNotNull(prefix, row.displayRule.outputLabel(menus), row.bindingStatus).joinToString(" ")
+    }
+    return BindingPreview(ordered.first(), size - 1, description)
+}
+
+private fun keycapLabel(code: Int) = if (code == KeyEvent.KEYCODE_SPACE) "Space" else keyLabel(code)
+
+@Composable
+internal fun Keycap(
+    code: Int,
+    compact: Boolean = false,
+    selected: Boolean = false,
+    accent: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(if (compact) 6.dp else 8.dp)
+    val fill = when {
+        selected -> colors.primary
+        accent -> colors.surfaceContainer
+        else -> colors.surfaceContainerHigh
+    }
+    val ink = when {
+        selected -> colors.onPrimary
+        accent -> colors.onPrimaryContainer
+        else -> colors.onSurface
+    }
+    val edge = if (selected || accent) colors.primary.copy(alpha = .32f) else colors.outline.copy(alpha = .25f)
+    Box(
+        Modifier.background(edge, shape).padding(bottom = 2.dp)
+            .background(fill, shape).border(1.dp, edge, shape)
+            .widthIn(min = if (compact) 24.dp else 38.dp)
+            .heightIn(min = if (compact) 23.dp else 36.dp)
+            .padding(horizontal = if (compact) 7.dp else 11.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(keycapLabel(code), color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+internal fun ShortcutKeys(keys: List<Int>, compact: Boolean = false) {
+    if (keys.isEmpty()) {
+        SupportingText("未设置快捷键")
+        return
+    }
+    FlowRow(
+        Modifier.clearAndSetSemantics { contentDescription = keys.shortcutLabel() },
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        keys.forEachIndexed { index, code ->
+            if (index > 0) Text("+", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Keycap(code, compact)
+        }
+    }
+}
+
+@Composable
+internal fun ShortcutName(source: ShortcutSource, compact: Boolean = false) {
+    val app = LocalPresetApps.current.find { it.id == source.appId }
+    Text(
+        if (compact || app == null) source.name else "${app.name} · ${source.name}",
+        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+    )
+}
+
+@Composable
+internal fun ActionOutput(action: OutputAction, compact: Boolean = false) {
+    if (action is OutputAction.KeyStroke) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            action.source?.let { ShortcutName(it, compact) }
+            ShortcutKeys(action.keys, compact)
+            if (action.mode != KeyMode.TAP && action.mode != KeyMode.KEYBOARD) SupportingText(action.mode.label())
+        }
+    } else {
+        Text(action.label(LocalMenus.current), style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+internal fun CompactBinding(preview: BindingPreview, accent: Boolean, color: Color, direction: String? = null) {
+    val row = preview.first
+    val output = row.displayAction
+    val gesture = row.rule.trigger.gesture.takeIf { it != TriggerGesture.PRESS }?.label()
+    val type = MaterialTheme.typography.labelMedium
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        val prefix = listOfNotNull(direction, gesture).joinToString(" ")
+        if (prefix.isNotEmpty()) Text(prefix, style = type, color = color, maxLines = 1)
+        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+            val keys = (output as? OutputAction.KeyStroke)?.keys
+            val status = row.bindingStatus
+            val measurer = rememberTextMeasurer()
+            val density = LocalDensity.current
+            val fits = row.displayRule.sendMode == SendMode.STANDARD && !keys.isNullOrEmpty() && output.source == null &&
+                (output.mode == KeyMode.TAP || output.mode == KeyMode.KEYBOARD) && status == null &&
+                with(density) {
+                    keys.sumOf { code ->
+                        maxOf(24.dp.roundToPx(), measurer.measure(keycapLabel(code), type).size.width + 14.dp.roundToPx())
+                    } + (keys.size - 1) * (measurer.measure("+", type).size.width + 8.dp.roundToPx()) <= constraints.maxWidth
+                }
+            if (fits) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    keys.forEachIndexed { index, code ->
+                        if (index > 0) Text("+", style = type, color = color)
+                        Keycap(code, compact = true, accent = accent)
+                    }
+                }
+            } else {
+                val source = (output as? OutputAction.KeyStroke)?.source
+                val summary = if (row.displayRule.sendMode != SendMode.STANDARD) {
+                    listOfNotNull(status, row.displayRule.outputLabel(LocalMenus.current)).joinToString(" · ")
+                } else if (source != null) {
+                    val mode = output.mode.takeUnless { it == KeyMode.TAP || it == KeyMode.KEYBOARD }?.label()
+                    listOfNotNull(source.name, mode, status).joinToString(" · ")
+                } else listOfNotNull(status, output.label(LocalMenus.current)).joinToString(" · ")
+                Text(summary, style = type, color = color, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (preview.additional > 0) Text("+${preview.additional}", style = type, color = color, maxLines = 1)
+    }
+}

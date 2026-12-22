@@ -1,0 +1,33 @@
+{
+  "name": "图板浏览与整理",
+  "layouts": [
+    "tourbox_pockref",
+    "hid_pockref"
+  ],
+  "wheel": [
+    "file.import",
+    "edit.paste",
+    "file.save",
+    "file.open",
+    "file.export",
+    "file.exportImages",
+    "window.settings",
+    "window.help",
+    "image.gray",
+    "image.flipH",
+    "image.flipV",
+    "image.reset",
+    "image.crop",
+    "image.markup",
+    "selection.lock",
+    "canvas.lock",
+    "align.left",
+    "align.right",
+    "align.top",
+    "align.bottom",
+    "align.width",
+    "align.height",
+    "layout.pack",
+    "edit.duplicate"
+  ]
+}

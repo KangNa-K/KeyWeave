@@ -1,0 +1,201 @@
+package com.knj.keyweave.ui
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.platform.app.InstrumentationRegistry
+import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.HidSettings
+import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.model.MappingPlan
+import com.knj.keyweave.model.OutputAction
+import com.knj.keyweave.model.Profile
+import com.knj.keyweave.model.ScopedPlans
+import com.knj.keyweave.model.Rule as MappingRule
+import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.Trigger
+import com.knj.keyweave.model.UsageAggregate
+import com.knj.keyweave.model.padControls
+import com.knj.keyweave.model.usageControlId
+import com.knj.keyweave.update.AppUpdateController
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import org.junit.Rule
+import org.junit.Test
+
+class UsageHeatPageTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    @Test
+    fun showsFiltersHeatListAndBindingDetails() = checkUsagePage("绘画快捷键盘")
+
+    @Test
+    fun inactivePlanStatisticsKeepTheirDetailsWithoutOfferingAnUnavailableEditor() =
+        checkUsagePage("绘画快捷键盘", inactive = true)
+
+    @Test
+    fun rotatedQ36FitsInsideHeatPanel() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences("device_diagrams", 0)
+        val key = "q36Pro.rotation"
+        val previous = prefs.all[key] as? Int
+        try {
+            prefs.edit().putInt(key, PadRotation.Right.ordinal).apply()
+            checkUsagePage("Q36 Pro for KM Keyboard", rotated = true)
+        } finally {
+            if (previous == null) prefs.edit().remove(key).apply()
+            else prefs.edit().putInt(key, previous).apply()
+        }
+    }
+
+    @Test
+    fun microDiagramUsesDifferentColorsForDifferentTriggerCounts() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val device = DeviceIdentity("heat-micro", "8BitDo Micro", Transport.HID)
+        val controls = device.padControls(HidSettings())
+        val lowControl = requireNotNull(controls[5])
+        val highControl = requireNotNull(controls[6])
+        val rule = MappingRule(
+            id = "paint-brush",
+            deviceId = device.id,
+            trigger = Trigger(lowControl),
+            packageName = "com.paint",
+            action = OutputAction.KeyStroke(listOf(29)),
+        )
+        val profile = Profile("default", "默认", devices = listOf(device), rules = listOf(rule))
+        val backend = CalibrationHost(device)
+        backend.state.value = UiState(
+            config = MappingConfig(profiles = listOf(profile)),
+            devices = listOf(UiDevice(device)),
+            devicesLoaded = true,
+        )
+        fun aggregate(control: InputControl, count: Long, label: String) = UsageAggregate(
+            day = java.time.LocalDate.now().toString(),
+            deviceId = device.id,
+            deviceName = device.name,
+            controlId = usageControlId(device.id, control),
+            control = label,
+            gesture = "单击",
+            action = "画笔",
+            packageName = rule.packageName,
+            profileId = profile.id,
+            planId = "default",
+            successCount = count,
+            failureCount = 0,
+            ruleId = rule.id,
+        )
+        backend.usageRows = listOf(aggregate(lowControl, 1, "A"), aggregate(highControl, 100, "B"))
+        val scope = MainScope()
+        val host = object : UiHost by backend {
+            override val updates = AppUpdateController(context, scope)
+        }
+        try {
+            compose.setContent {
+                KeyWeaveManagementTheme {
+                    androidx.compose.foundation.layout.Column {
+                        WorkbenchBackBar("使用热力", true) {}
+                        UsageHeatPage(host, backend.state.replayCache.first(), profile, emptyList(), listOf(device)) { }
+                    }
+                }
+            }
+            compose.onNodeWithText("使用热力").assertIsDisplayed()
+            compose.waitForIdle()
+
+            fun centerColor(label: String): Int = compose.onNodeWithContentDescription(label)
+                .captureToImage().asAndroidBitmap().let { image -> image.getPixel(image.width / 2, image.height / 2) }
+
+            val lowColor = centerColor("A")
+            val highColor = centerColor("B")
+            val unusedColor = centerColor("X")
+            assertNotEquals("A low-use key must differ from a high-use key", lowColor, highColor)
+            assertNotEquals("An unused key must keep its base color", lowColor, unusedColor)
+            assertNotEquals("An unused key must keep its base color", highColor, unusedColor)
+
+            compose.onNodeWithContentDescription("A").performClick()
+            compose.onNodeWithText("A · 使用明细").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("X").performClick()
+            compose.onNodeWithText("A · 使用明细").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun checkUsagePage(name: String, rotated: Boolean = false, inactive: Boolean = false) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val device = DeviceIdentity("heat-device", name, Transport.HID)
+        val rule = MappingRule(
+            id = "paint-brush",
+            deviceId = device.id,
+            trigger = Trigger(InputControl.Key(29)),
+            packageName = "com.paint",
+            action = OutputAction.KeyStroke(listOf(29)),
+        )
+        val profile = if (inactive) Profile(
+            "default", "默认", devices = listOf(device), scopedPlans = listOf(
+                ScopedPlans(device.id, rule.packageName, plans = listOf(
+                    MappingPlan("default", "当前方案"), MappingPlan("other", "历史方案", listOf(rule)),
+                )),
+            ),
+        ) else Profile("default", "默认", devices = listOf(device), rules = listOf(rule))
+        val backend = CalibrationHost(device)
+        backend.state.value = UiState(
+            config = MappingConfig(profiles = listOf(profile)),
+            devices = listOf(UiDevice(device)),
+            devicesLoaded = true,
+        )
+        backend.usageRows = listOf(
+            UsageAggregate(
+                day = java.time.LocalDate.now().toString(),
+                deviceId = device.id,
+                deviceName = device.name,
+                controlId = usageControlId(device.id, rule.trigger.control),
+                control = "按键 A",
+                gesture = "单击",
+                action = "画笔",
+                packageName = rule.packageName,
+                profileId = profile.id,
+                planId = if (inactive) "other" else "default",
+                successCount = 4,
+                failureCount = 1,
+                ruleId = rule.id,
+            ),
+        )
+        val scope = MainScope()
+        val host = object : UiHost by backend {
+            override val updates = AppUpdateController(context, scope)
+        }
+        try {
+            compose.setContent {
+                KeyWeaveManagementTheme {
+                    androidx.compose.foundation.layout.Column {
+                        WorkbenchBackBar("使用热力", true) {}
+                        UsageHeatPage(host, backend.state.replayCache.first(), profile, emptyList(), listOf(device)) { }
+                    }
+                }
+            }
+            compose.onNodeWithText("使用热力").assertIsDisplayed()
+            compose.onNodeWithText("今天").assertIsDisplayed()
+            if (rotated) {
+                val top = compose.onNodeWithContentDescription("L").fetchSemanticsNode().boundsInRoot
+                val bottom = compose.onNodeWithContentDescription("A").fetchSemanticsNode().boundsInRoot
+                assertTrue("Both ends must be visible: $top, $bottom", !top.isEmpty && !bottom.isEmpty)
+            }
+            compose.onNodeWithText("按键 A").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("动作排行").performScrollTo().assertIsDisplayed()
+            compose.onAllNodesWithText("编辑「画笔」映射").assertCountEquals(if (inactive) 0 else 1)
+        } finally {
+            scope.cancel()
+        }
+    }
+}

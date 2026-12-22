@@ -1,0 +1,199 @@
+package com.knj.keyweave.ui
+
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
+import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.HidSettings
+import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.OutputAction
+import com.knj.keyweave.model.PhysicalControl
+import com.knj.keyweave.model.Rule as MappingRule
+import com.knj.keyweave.model.SystemAction
+import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.Trigger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+
+class Q36ProDiagramTest {
+    @get:Rule val compose = createComposeRule()
+    private val device = DeviceIdentity("pad", "ShanWan Q36 Pro", Transport.HID)
+
+    private fun snapshot(name: String) {
+        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.openFileOutput(name, 0).use {
+            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    @Test fun onlyExplicitProNamesUseTheStickLayout() {
+        for (name in listOf("Q36Pro", "ShanWan Q36 Pro", "Q36ProXKV", "Q36ProXSP", "Q36P")) {
+            assertEquals(DeviceDiagram.Q36Pro, device.copy(name = name).padDiagram)
+        }
+        for (name in listOf("Q36 for KM", "Xbox Wireless Controller", "Q36Plus")) {
+            assertNull(device.copy(name = name).padDiagram)
+        }
+    }
+
+    @Test fun stickDirectionsAndClickUseIndependentCalibrationSlots() {
+        val clicks = mutableListOf<Int>()
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                Surface(Modifier.width(420.dp)) {
+                    PadDeviceDiagram(DeviceDiagram.Q36Pro, null, emptySet(), emptySet(), { clicks.add(it) })
+                }
+            }
+        }
+        snapshot("q36.png")
+        val labels = listOf("摇杆上", "摇杆下", "摇杆左", "摇杆右", "A", "B", "X", "Y", "L", "R", "L2", "R2", "−", "+", "L3", "Home")
+        for (label in labels) compose.onNodeWithContentDescription(label).performTouchInput { click() }
+        compose.runOnIdle { assertEquals((1..16).toList(), clicks) }
+    }
+
+    @Test fun mappedKeysDoNotShowBlueMarkers() {
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                Surface(Modifier.width(420.dp)) {
+                    PadDeviceDiagram(DeviceDiagram.Q36Pro, null, (1..16).toSet(), emptySet(), {})
+                }
+            }
+        }
+
+        for (slot in 1..16) {
+            val label = DeviceDiagram.Q36Pro.displayKey(slot, PadRotation.Normal).label
+            val bitmap = compose.onNodeWithContentDescription(label).captureToImage().asAndroidBitmap()
+            for (y in 0 until bitmap.height) {
+                for (x in 0 until bitmap.width) {
+                    assertFalse("Unexpected blue mapping marker on $label",
+                        bitmap.getPixel(x, y) == android.graphics.Color.rgb(37, 99, 235))
+                }
+            }
+        }
+    }
+
+    @Test fun heldPhysicalKeyChangesTheDeviceDiagramHighlight() {
+        val pressed = mutableStateOf(emptySet<Int>())
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                Surface(Modifier.width(420.dp)) {
+                    PadDeviceDiagram(DeviceDiagram.Q36Pro, null, emptySet(), pressed.value, {}, enabled = false)
+                }
+            }
+        }
+
+        val before = compose.onNodeWithContentDescription("A").captureToImage().asAndroidBitmap()
+        compose.runOnIdle { pressed.value = setOf(5) }
+        val after = compose.onNodeWithContentDescription("A").captureToImage().asAndroidBitmap()
+
+        assertFalse(before.sameAs(after))
+    }
+
+    @Test fun rotatedDiagramsKeepPhysicalSlotsAndUpdateIcons() {
+        val current = mutableStateOf<DeviceDiagram.Pad>(DeviceDiagram.Q36Pro)
+        val clicks = mutableListOf<Int>()
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                androidx.compose.foundation.layout.Column {
+                    val diagram = current.value
+                    PadRotationButton(diagram)
+                    PadBindingDiagram(diagram, emptyMap(), 1, emptySet(), (1..16).toSet(),
+                        false, true, 480.dp, null, false, clicks::add)
+                }
+            }
+        }
+        for (diagram in listOf(DeviceDiagram.Q36Pro, DeviceDiagram.Micro)) {
+            compose.runOnIdle { current.value = diagram }
+            val button = compose.onNodeWithContentDescription("顺时针旋转${diagram.title}设备图")
+            for ((turn, arrow) in listOf("→", "↓", "←", "↑").withIndex()) {
+                button.performClick()
+                compose.onNodeWithTag("${diagram.key}Label:1").assertIsSelected()
+                    .assert(hasContentDescription(arrow, substring = true))
+                val bounds = compose.onNodeWithTag("${diagram.key}Device").fetchSemanticsNode().boundsInRoot
+                assertEquals(turn % 2 == 0, bounds.height > bounds.width)
+                if (turn == 0) snapshot("${diagram.key}-vertical.png")
+                for (key in diagram.keys) {
+                    val label = diagram.displayKey(key.id, PadRotation.entries[(turn + 1) % 4]).label
+                    compose.onNodeWithContentDescription(label).performTouchInput { click() }
+                }
+                compose.runOnIdle {
+                    assertEquals((1..16).toList(), clicks)
+                    clicks.clear()
+                }
+            }
+        }
+    }
+
+    @Test fun uncalibratedBindingRemainsBrowsableAndEditableWithoutSearch() {
+        val rule = MappingRule("back", device.id, Trigger(InputControl.Key(21, 105)),
+            action = OutputAction.System(SystemAction.BACK))
+        val entries = listOf(RuleRow(rule)).mappingOverviewEntries()
+        val selected = mutableStateOf<String?>(null)
+        var edited: RuleRow? = null
+        compose.setContent {
+            MappingOverview(
+                entries = entries, devices = mapOf(device.id to device), selectedId = selected.value,
+                ready = true, captureReady = true, capturing = false, pad = device,
+                onSelect = { selected.value = it }, onCapture = {}, onBinding = { deviceId, trigger, row ->
+                    assertEquals(device.id, deviceId)
+                    assertEquals(rule.trigger, trigger)
+                    edited = row
+                },
+            )
+        }
+        compose.onNodeWithContentDescription("搜索映射").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText(device.name).assertDoesNotExist()
+        compose.onNodeWithText("全部绑定").performClick()
+        compose.onNodeWithText("其他绑定").assertIsDisplayed()
+        compose.onNodeWithText(device.name).assertDoesNotExist()
+        compose.onNodeWithText(entries.single().title).performClick()
+        compose.onNodeWithContentDescription("按下 · 编辑绑定").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(rule, edited?.rule) }
+        compose.onNodeWithContentDescription("返回映射总览").performClick()
+        compose.onNodeWithContentDescription("搜索映射").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithTag("q36ProDevice").assertIsDisplayed()
+    }
+
+    @Test fun calibratedStickClickHighlightsAndOpensItsBinding() {
+        val key = InputControl.Key(113, 29)
+        val settings = HidSettings(bindings = listOf(PhysicalControl(15, key)))
+        val selected = mutableStateOf<String?>(null)
+        compose.setContent {
+            MappingOverview(
+                entries = emptyList(), devices = mapOf(device.id to device), selectedId = selected.value,
+                ready = true, captureReady = true, capturing = false, pad = device, settings = settings,
+                recentInput = UiHidSignal(device.id, key, down = true, repeat = false),
+                onSelect = { selected.value = it }, onCapture = {}, onBinding = { _, _, _ -> },
+            )
+        }
+        snapshot("mapping.png")
+        compose.onNodeWithTag("q36ProLabel:15").assertIsSelected().performClick()
+        compose.onNodeWithContentDescription("返回映射总览").assertIsDisplayed()
+        compose.onNodeWithContentDescription("按下 · 添加绑定").assertIsDisplayed()
+    }
+
+    @Test fun selectingUncalibratedButtonStartsDirectCalibration() {
+        val requestedSlots = mutableListOf<Int>()
+        compose.setContent {
+            MappingOverview(
+                entries = emptyList(), devices = mapOf(device.id to device), selectedId = null,
+                ready = true, captureReady = true, capturing = false, pad = device,
+                onSelect = {}, onCapture = {}, onBinding = { _, _, _ -> },
+                onCalibratePad = { slot, _ -> requestedSlots.add(slot) },
+            )
+        }
+
+        compose.onNodeWithTag("q36ProLabel:7").performClick()
+
+        compose.runOnIdle { assertEquals(listOf(7), requestedSlots) }
+    }
+}

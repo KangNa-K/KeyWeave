@@ -1,0 +1,709 @@
+package com.knj.keyweave.tourbox
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import com.knj.keyweave.model.DeviceIdentity
+import java.util.UUID
+
+/** BLE discovery, GATT initialization and reconnection. State is confined to the main thread. */
+@SuppressLint("MissingPermission") // Checked before scanning or connecting, and handled at the API calls.
+internal class TourBoxBleController(
+    context: Context,
+    private val haptics: () -> Map<TourBoxWheel, TourBoxHapticSetting>,
+    private val onStatus: (TourBoxStatus) -> Unit,
+    private val onInput: (List<TourBoxControlEvent>, Long) -> Unit,
+) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val bluetoothManager = appContext.getSystemService(BluetoothManager::class.java)
+    private val adapter get() = bluetoothManager?.adapter
+    private val powerManager = appContext.getSystemService(PowerManager::class.java)
+    private val keyguard = appContext.getSystemService(KeyguardManager::class.java)
+    private var reconnectDevice: BleDevice? = null
+    private var activeSession: Session? = null
+    private var enabled = false
+    private var closed = false
+    private var reconnectAttempts = 0
+    private var screenOn = screenUnlocked()
+    private var bluetoothOn = isBluetoothOn()
+    private val reconnect = Runnable {
+        val device = reconnectDevice ?: return@Runnable
+        if (canAutoReconnect()) {
+            reconnectAttempts++
+            val session = Session(automatic = true)
+            activeSession = session
+            session.reconnectTo(device)
+        }
+    }
+    private val environmentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (closed) return
+            when (intent.action) {
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED, BluetoothDevice.ACTION_KEY_MISSING -> {
+                    val peer = TourBoxBleLink.bondDevice(intent) ?: return
+                    val address = activeSession?.peerAddress ?: reconnectDevice?.address
+                    if (peer.address != address) return
+                    val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
+                    val keyMissing = intent.action == BluetoothDevice.ACTION_KEY_MISSING
+                    if (keyMissing || state == BluetoothDevice.BOND_NONE) {
+                        pairingFailed(if (keyMissing) "系统缺少配对密钥" else "系统配对已中断")
+                    } else if (state == BluetoothDevice.BOND_BONDED) {
+                        activeSession?.resumeAfterBond()
+                    }
+                }
+                else -> refreshEnvironment()
+            }
+        }
+    }
+
+    init {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 36) addAction(BluetoothDevice.ACTION_KEY_MISSING)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Bluetooth state can be broadcast by the privileged Bluetooth process.
+            appContext.registerReceiver(environmentReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            appContext.registerReceiver(environmentReceiver, filter)
+        }
+    }
+
+    /** Discover candidates for explicit selection. A ready session remembers its device for retries. */
+    fun connect() {
+        if (closed || activeSession?.isChoosing == false) return
+        cancelReconnect()
+        endSession()
+        enabled = true
+        reconnectDevice = null
+        reconnectAttempts = 0
+        val session = Session(automatic = false)
+        activeSession = session
+        session.startScan()
+    }
+
+    fun confirm(name: String) {
+        activeSession?.confirm(name)
+    }
+
+    fun applyHaptics() {
+        activeSession?.applyHaptics()
+    }
+
+    fun disconnect() {
+        enabled = false
+        reconnectDevice = null
+        cancelReconnect()
+        endSession()
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        disconnect()
+        appContext.unregisterReceiver(environmentReceiver)
+    }
+
+    private fun isBluetoothOn(): Boolean = try {
+        adapter?.isEnabled == true
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun refreshEnvironment() {
+        val interactive = screenUnlocked()
+        val bluetoothEnabled = isBluetoothOn()
+        val becameAvailable = (interactive && !screenOn) || (bluetoothEnabled && !bluetoothOn)
+        screenOn = interactive
+        bluetoothOn = bluetoothEnabled
+        if (!enabled) return
+        if (!bluetoothEnabled) {
+            cancelReconnect()
+            endSession(missingConnectPermissionMessage() ?: "蓝牙已关闭。")
+        } else if (!interactive) {
+            pauseReconnect()
+        } else if (becameAvailable) {
+            reconnectAttempts = 0
+            scheduleReconnect()
+        }
+    }
+
+    private fun screenUnlocked(): Boolean = powerManager?.isInteractive == true && keyguard?.isKeyguardLocked == false
+
+    private fun canAutoReconnect(): Boolean = !closed && enabled && activeSession == null && reconnectDevice != null &&
+        reconnectAttempts < RECONNECT_DELAYS_MS.size && screenUnlocked() && missingConnectPermissionMessage() == null &&
+        isBluetoothOn() && appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+
+    private fun scheduleReconnect() {
+        cancelReconnect()
+        if (canAutoReconnect()) mainHandler.postDelayed(reconnect, RECONNECT_DELAYS_MS[reconnectAttempts])
+    }
+
+    private fun cancelReconnect() {
+        mainHandler.removeCallbacks(reconnect)
+    }
+
+    private fun pairingFailed(detail: String) {
+        cancelReconnect()
+        reconnectDevice = null
+        endSession(TourBoxBleLink.pairingError(detail))
+    }
+
+    private fun pauseReconnect() {
+        cancelReconnect()
+        val session = activeSession ?: return
+        if (session.automatic && !session.isReady) endSession("解锁屏幕后继续重连 TourBox。")
+    }
+
+    private fun endSession(message: String? = null) {
+        val session = activeSession
+        activeSession = null
+        session?.dispose()
+        if (message != null) report(message)
+    }
+
+    private fun report(
+        text: String,
+        device: DeviceIdentity? = null,
+        hapticWriteFailed: Boolean = false,
+        connecting: Boolean = false,
+    ) = onStatus(TourBoxStatus(
+        text, connected = device != null, device = device, hapticWriteFailed = hapticWriteFailed, connecting = connecting,
+    ))
+
+    private fun missingConnectPermissionMessage(): String? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
+            "请允许应用访问附近的设备，再连接 TourBox。"
+        } else null
+
+    private fun missingScanPermissionMessage(): String? {
+        missingConnectPermissionMessage()?.let { return it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!hasPermission(Manifest.permission.BLUETOOTH_SCAN)) {
+                return "请允许应用访问附近的设备，再搜索 TourBox。"
+            }
+        } else if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            return "请授予定位权限，再搜索 TourBox。"
+        }
+        return null
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        appContext.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private data class BleDevice(val address: String, val name: String) {
+        val label get() = "$name · $address"
+    }
+
+    private enum class Step { SCANNING, CHOOSING, LINK, SERVICES, WRITING, WRITE_DELAY, SUBSCRIBING, READY, HAPTICS_WRITING }
+
+    private inner class Session(val automatic: Boolean) {
+        private var step = Step.SCANNING
+        val isReady get() = step == Step.READY
+        val isChoosing get() = step == Step.CHOOSING
+        private var device: BleDevice? = null
+        private val candidates = linkedMapOf<String, Pair<BleDevice, BluetoothDevice>>()
+        private var scanner: BluetoothLeScanner? = null
+        private var gatt: BluetoothGatt? = null
+        private var pendingBond: (() -> Unit)? = null
+        var peerAddress: String? = null
+            private set
+
+        // Let Android finish pairing before opening the link or writing setup packets.
+        private fun afterBond(peer: BluetoothDevice, action: () -> Unit) {
+            if (peer.bondState == BluetoothDevice.BOND_BONDING) {
+                pendingBond = action
+                schedule(45_000L) { pairingFailed("等待系统配对超时") }
+            } else {
+                action()
+            }
+        }
+
+        fun resumeAfterBond() {
+            val action = pendingBond ?: return
+            pendingBond = null
+            bluetoothCall(action)
+        }
+
+        private lateinit var notifyCharacteristic: BluetoothGattCharacteristic
+        private lateinit var commandCharacteristic: BluetoothGattCharacteristic
+        private lateinit var cccd: BluetoothGattDescriptor
+        private lateinit var initializationPackets: List<ByteArray>
+        private var initialHaptics = emptyMap<TourBoxWheel, TourBoxHapticSetting>()
+        private var appliedHaptics = emptyMap<TourBoxWheel, TourBoxHapticSetting>()
+        private var hapticPackets: List<ByteArray> = emptyList()
+        private var hapticPacketIndex = 0
+        private var requestedHaptics = emptyMap<TourBoxWheel, TourBoxHapticSetting>()
+        private var hapticWriteFailed = false
+        private var packetIndex = 0
+
+        private val scanCallback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) = handleScanResult(result)
+
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                results.forEach(::handleScanResult)
+            }
+
+            override fun onScanFailed(errorCode: Int) = post {
+                if (step == Step.SCANNING) finishScan("蓝牙扫描失败（$errorCode）。请稍候重试，或重新开关蓝牙。")
+            }
+        }
+
+        private val gattCallback = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) =
+                postGatt(gatt) {
+                    when {
+                        TourBoxBleLink.authenticationFailed(status, connection = true) ->
+                            pairingFailed("建立连接，状态 $status")
+                        status != BluetoothGatt.GATT_SUCCESS ->
+                            fail("TourBox 蓝牙连接异常（$status）。请检查设备电源后重试。")
+                        newState == BluetoothProfile.STATE_DISCONNECTED ->
+                            fail("TourBox 已断开。请确认设备已开机，再重新连接。")
+                        newState == BluetoothProfile.STATE_CONNECTED && step == Step.LINK ->
+                            discoverServices(gatt)
+                    }
+                }
+
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) = postGatt(gatt) {
+                if (step != Step.SERVICES) return@postGatt
+                if (TourBoxBleLink.authenticationFailed(status, connection = false)) {
+                    pairingFailed("读取蓝牙服务，状态 $status")
+                    return@postGatt
+                }
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    fail("读取 TourBox 蓝牙服务失败（$status）。请重启设备后重试。")
+                } else {
+                    afterBond(gatt.device) { prepareInitialization(gatt) }
+                }
+            }
+
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int,
+            ) = postGatt(gatt) {
+                if (characteristic.uuid != COMMAND_UUID) return@postGatt
+                if (TourBoxBleLink.authenticationFailed(status, connection = false)) {
+                    pairingFailed("写入设备命令，状态 $status")
+                    return@postGatt
+                }
+                if (step == Step.HAPTICS_WRITING) {
+                    onHapticWriteCompleted(status)
+                    return@postGatt
+                }
+                if (step != Step.WRITING) return@postGatt
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    fail("${initializationAction()}失败（$status）。请重启设备后重试。")
+                    return@postGatt
+                }
+                // Android's completion is local for WRITE_TYPE_NO_RESPONSE. Keep the device's
+                // upstream pacing as well, including the delay before subscribing to FFF1.
+                val delayMs = if (packetIndex == 0) 100L else 10L
+                packetIndex++
+                step = Step.WRITE_DELAY
+                schedule(delayMs) {
+                    if (packetIndex < initializationPackets.size) writeNextPacket(gatt)
+                    else {
+                        appliedHaptics = initialHaptics
+                        subscribe(gatt)
+                    }
+                }
+            }
+
+            override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) =
+                postGatt(gatt) {
+                    if (step != Step.SUBSCRIBING || descriptor.uuid != CCCD_UUID ||
+                        descriptor.characteristic.uuid != NOTIFY_UUID
+                    ) return@postGatt
+                    if (TourBoxBleLink.authenticationFailed(status, connection = false)) {
+                        pairingFailed("订阅输入通知，状态 $status")
+                        return@postGatt
+                    }
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        fail("订阅 TourBox 输入通知失败（$status）。请重新连接。")
+                        return@postGatt
+                    }
+                    mainHandler.removeCallbacksAndMessages(this@Session)
+                    step = Step.READY
+                    reconnectAttempts = 0
+                    val connected = checkNotNull(device)
+                    reconnectDevice = connected
+                    val identity = TourBoxDeviceIdentity.ble(connected.address, connected.name)
+                    report("${identity.name} 已通过蓝牙连接", identity)
+                    applyHaptics()
+                }
+
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+            ) = handleNotification(gatt, characteristic.uuid, value.copyOf())
+
+            @Deprecated("Android delivers this callback on API 30–32")
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+                // The old callback carries mutable shared state. Snapshot it before posting.
+                val value = characteristic.value?.copyOf() ?: return
+                handleNotification(gatt, characteristic.uuid, value)
+            }
+        }
+
+        fun reconnectTo(device: BleDevice) = bluetoothCall {
+            val bluetoothAdapter = adapter
+            if (bluetoothAdapter?.isEnabled != true) {
+                fail("蓝牙已关闭。")
+                return@bluetoothCall
+            }
+            openGatt(device, bluetoothAdapter.getRemoteDevice(device.address))
+        }
+
+        fun startScan() = bluetoothCall {
+            missingScanPermissionMessage()?.let {
+                fail(it)
+                return@bluetoothCall
+            }
+            val bluetoothAdapter = adapter
+            if (bluetoothAdapter == null ||
+                !appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+            ) {
+                fail("此设备不支持低功耗蓝牙，无法连接 TourBox。")
+                return@bluetoothCall
+            }
+            if (!bluetoothAdapter.isEnabled) {
+                fail("请开启手机蓝牙，再连接 TourBox。")
+                return@bluetoothCall
+            }
+            for (peer in bluetoothManager?.let { TourBoxBleLink.knownDevices(it) }.orEmpty()) {
+                val name = peer.name ?: continue
+                candidates[peer.address] = BleDevice(peer.address, name) to peer
+            }
+            if (candidates.isEmpty()) report("正在搜索 TourBox…", connecting = true)
+            else reportCandidates()
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+                appContext.getSystemService(LocationManager::class.java)?.isLocationEnabled != true
+            ) {
+                finishScan("请开启手机定位服务，再搜索 TourBox。")
+                return@bluetoothCall
+            }
+            val leScanner = bluetoothAdapter.bluetoothLeScanner
+            if (leScanner == null) {
+                finishScan("蓝牙扫描暂不可用。请重新开关蓝牙后重试。")
+                return@bluetoothCall
+            }
+            scanner = leScanner
+            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+            leScanner.startScan(emptyList(), settings, scanCallback)
+            schedule(SCAN_TIMEOUT_MS) {
+                finishScan("未找到 TourBox。请开机并进入蓝牙配对模式后重试。")
+            }
+        }
+
+        private fun finishScan(error: String) {
+            mainHandler.removeCallbacksAndMessages(this)
+            if (candidates.isEmpty()) {
+                fail(error)
+                return
+            }
+            stopScan()
+            step = Step.CHOOSING
+            reportCandidates()
+        }
+
+        private fun handleScanResult(result: ScanResult) = post {
+            if (step != Step.SCANNING) return@post
+            bluetoothCall {
+                val address = result.device.address
+                val advertisedName = result.scanRecord?.deviceName
+                val cachedName = result.device.name
+                val hasTourBoxService = result.scanRecord?.serviceUuids.orEmpty().any {
+                    it.uuid == SERVICE_UUID
+                }
+                if (!TourBoxDeviceIdentity.isBleCandidate(advertisedName, cachedName, hasTourBoxService)) {
+                    return@bluetoothCall
+                }
+                val name = TourBoxDeviceIdentity.bleName(advertisedName, cachedName)?.trim() ?: "TourBox"
+                val candidate = BleDevice(address, name)
+                if (candidates[address]?.first == candidate) return@bluetoothCall
+                candidates[address] = candidate to result.device
+                reportCandidates()
+            }
+        }
+
+        fun confirm(name: String) = bluetoothCall {
+            if (automatic || (step != Step.SCANNING && !isChoosing)) return@bluetoothCall
+            val (candidate, bluetoothDevice) = candidates.values.firstOrNull { it.first.label == name }
+                ?: return@bluetoothCall
+            openGatt(candidate, bluetoothDevice)
+        }
+
+        private fun reportCandidates() {
+            val status = TourBoxStatus(
+                text = "请选择要连接的 TourBox 蓝牙设备。",
+                connected = false,
+                bleCandidates = candidates.values.map { it.first.label },
+            )
+            onStatus(status)
+        }
+
+        private fun openGatt(candidate: BleDevice, bluetoothDevice: BluetoothDevice) {
+            val name = TourBoxDeviceIdentity.bleName(candidate.name, bluetoothDevice.name)?.trim() ?: candidate.name
+            device = candidate.copy(name = name)
+            val identity = TourBoxDeviceIdentity.ble(candidate.address, name)
+            initialHaptics = if (TourBoxDeviceIdentity.supportsHaptics(identity)) haptics() else emptyMap()
+            appliedHaptics = initialHaptics
+            initializationPackets = TourBoxProtocol.initializationPackets(initialHaptics)
+            stopScan()
+            step = Step.LINK
+            peerAddress = bluetoothDevice.address
+            val action = if (automatic) "正在重连" else "正在连接并初始化"
+            report("$action $name…", connecting = true)
+            afterBond(bluetoothDevice) {
+                gatt = bluetoothDevice.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+                if (gatt == null) {
+                    fail("无法发起 TourBox 蓝牙连接。请重新开关蓝牙后重试。")
+                } else {
+                    waitForGatt("建立蓝牙连接", timeoutMs = 15_000L)
+                }
+            }
+        }
+
+        private fun discoverServices(gatt: BluetoothGatt) {
+            step = Step.SERVICES
+            if (gatt.discoverServices()) waitForGatt("读取蓝牙服务", timeoutMs = 10_000L)
+            else fail("无法读取 TourBox 蓝牙服务。请重新连接。")
+        }
+
+        private fun missingService(missing: String) {
+            reconnectDevice = null
+            endSession("设备缺少 $missing。请确认已选择正确的 TourBox 设备和蓝牙通道。")
+        }
+
+        private fun prepareInitialization(gatt: BluetoothGatt) {
+            val service = gatt.getService(SERVICE_UUID) ?: return missingService("FFF0 专用服务")
+            notifyCharacteristic = service.getCharacteristic(NOTIFY_UUID)
+                ?.takeIf { (it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 }
+                ?: return missingService("FFF1 输入通知")
+            cccd = notifyCharacteristic.getDescriptor(CCCD_UUID) ?: return missingService("FFF1 通知配置")
+            commandCharacteristic = service.getCharacteristic(COMMAND_UUID)
+                ?.takeIf { (it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 }
+                ?: return missingService("FFF2 免响应写入")
+            writeNextPacket(gatt)
+        }
+
+        private fun writeNextPacket(gatt: BluetoothGatt) {
+            step = Step.WRITING
+            if (writeCommand(gatt, initializationPackets[packetIndex])) waitForGatt(initializationAction())
+            else fail("无法${initializationAction()}。请重新连接 TourBox。")
+        }
+
+        fun applyHaptics() = bluetoothCall {
+            if (!isReady || hapticWriteFailed || !deviceHapticsSupported() || step == Step.HAPTICS_WRITING) return@bluetoothCall
+            val desired = haptics()
+            if (desired == appliedHaptics) return@bluetoothCall
+            requestedHaptics = desired
+            hapticPackets = TourBoxProtocol.hapticPackets(desired)
+            hapticPacketIndex = 0
+            writeNextHapticPacket()
+        }
+
+        private fun deviceHapticsSupported(): Boolean {
+            val connected = device ?: return false
+            return TourBoxDeviceIdentity.supportsHaptics(TourBoxDeviceIdentity.ble(connected.address, connected.name))
+        }
+
+        private fun writeNextHapticPacket() {
+            step = Step.HAPTICS_WRITING
+            val connection = gatt ?: return failHapticWrite("GATT connection unavailable")
+            if (writeCommand(connection, hapticPackets[hapticPacketIndex])) {
+                schedule(6_000L) { failHapticWrite("write timed out") }
+            } else {
+                failHapticWrite("write rejected")
+            }
+        }
+
+        private fun onHapticWriteCompleted(status: Int) {
+            mainHandler.removeCallbacksAndMessages(this)
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                failHapticWrite("GATT status $status")
+                return
+            }
+            hapticPacketIndex++
+            if (hapticPacketIndex < hapticPackets.size) {
+                schedule(10L) { writeNextHapticPacket() }
+                return
+            }
+            appliedHaptics = requestedHaptics
+            hapticPackets = emptyList()
+            step = Step.READY
+            report("${device?.name ?: "TourBox"} 已通过蓝牙连接", connectedIdentity())
+            applyHaptics()
+        }
+
+        private fun failHapticWrite(reason: String) {
+            Log.w(TAG, "TourBox BLE haptics write failed: $reason")
+            mainHandler.removeCallbacksAndMessages(this)
+            hapticWriteFailed = true
+            hapticPackets = emptyList()
+            step = Step.READY
+            report("${device?.name ?: "TourBox"} 已通过蓝牙连接", connectedIdentity(), hapticWriteFailed = true)
+        }
+
+        private fun connectedIdentity(): DeviceIdentity? = device?.let {
+            TourBoxDeviceIdentity.ble(it.address, it.name)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun writeCommand(gatt: BluetoothGatt, packet: ByteArray): Boolean {
+            val writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(commandCharacteristic, packet, writeType) == BluetoothStatusCodes.SUCCESS
+            } else {
+                commandCharacteristic.writeType = writeType
+                commandCharacteristic.setValue(packet) && gatt.writeCharacteristic(commandCharacteristic)
+            }
+        }
+
+        private fun initializationAction() = if (packetIndex == 0) {
+            "写入解锁命令"
+        } else {
+            "写入配置（$packetIndex/${initializationPackets.lastIndex}）"
+        }
+
+        @Suppress("DEPRECATION")
+        private fun subscribe(gatt: BluetoothGatt) {
+            step = Step.SUBSCRIBING
+            if (!gatt.setCharacteristicNotification(notifyCharacteristic, true)) {
+                fail("无法启用 TourBox 输入通知。请重新连接。")
+                return
+            }
+            val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+            } else {
+                cccd.setValue(value) && gatt.writeDescriptor(cccd)
+            }
+            if (accepted) waitForGatt("订阅输入通知")
+            else fail("无法订阅 TourBox 输入通知。请重新连接。")
+        }
+
+        private fun handleNotification(gatt: BluetoothGatt, uuid: UUID, value: ByteArray) {
+            val receivedAt = SystemClock.uptimeMillis()
+            post {
+                if (this.gatt !== gatt || step !in setOf(Step.READY, Step.HAPTICS_WRITING) || uuid != NOTIFY_UUID) return@post
+                val events = TourBoxProtocol.decodeNotification(value)
+                if (events.isNotEmpty()) onInput(events, receivedAt)
+            }
+        }
+
+        private fun post(action: () -> Unit) {
+            mainHandler.post { if (activeSession === this) action() }
+        }
+
+        private fun postGatt(callbackGatt: BluetoothGatt, action: () -> Unit) = post {
+            if (gatt === callbackGatt) bluetoothCall(action)
+        }
+
+        private fun waitForGatt(action: String, timeoutMs: Long = 6_000L) = schedule(timeoutMs) {
+            fail("${action}超时。请检查 TourBox 是否在附近，再重新连接。")
+        }
+
+        // One deadline or protocol delay at a time, scoped to this connection attempt.
+        private fun schedule(delayMs: Long, action: () -> Unit) {
+            mainHandler.removeCallbacksAndMessages(this)
+            mainHandler.postAtTime(
+                { if (activeSession === this) bluetoothCall(action) },
+                this,
+                SystemClock.uptimeMillis() + delayMs,
+            )
+        }
+
+        private fun bluetoothCall(action: () -> Unit) {
+            try {
+                action()
+            } catch (exception: SecurityException) {
+                if (activeSession !== this) throw exception
+                Log.w(TAG, "Bluetooth permission denied", exception)
+                val permissionMessage = if (step == Step.SCANNING && !automatic) {
+                    missingScanPermissionMessage()
+                } else missingConnectPermissionMessage()
+                fail(permissionMessage ?: "应用无法访问蓝牙。请在系统设置中检查权限后重试。")
+            } catch (exception: IllegalStateException) {
+                if (activeSession !== this) throw exception
+                Log.w(TAG, "Bluetooth unavailable", exception)
+                fail("蓝牙暂不可用。请确认蓝牙已开启，再重新连接。")
+            }
+        }
+
+        private fun fail(message: String) {
+            if (activeSession !== this) return
+            endSession(message)
+            scheduleReconnect()
+        }
+
+        private fun stopScan() {
+            val activeScanner = scanner ?: return
+            scanner = null
+            activeScanner.stopScan(scanCallback)
+        }
+
+        fun dispose() {
+            mainHandler.removeCallbacksAndMessages(this)
+            releaseBluetooth { stopScan() }
+            gatt?.let { connection ->
+                releaseBluetooth { connection.disconnect() }
+                releaseBluetooth { connection.close() }
+            }
+            gatt = null
+        }
+
+        private fun releaseBluetooth(action: () -> Unit) {
+            try {
+                action()
+            } catch (exception: SecurityException) {
+                Log.w(TAG, "Could not release Bluetooth after permission change", exception)
+            } catch (exception: IllegalStateException) {
+                Log.w(TAG, "Could not release Bluetooth after adapter state change", exception)
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "TourBoxBleController"
+        const val SCAN_TIMEOUT_MS = 10_000L
+        val RECONNECT_DELAYS_MS = longArrayOf(1_000L, 3_000L, 8_000L)
+        val SERVICE_UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
+        val NOTIFY_UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
+        val COMMAND_UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")
+        val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    }
+}

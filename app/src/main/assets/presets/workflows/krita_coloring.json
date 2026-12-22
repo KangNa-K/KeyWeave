@@ -1,0 +1,33 @@
+{
+  "name": "色彩与明暗",
+  "layouts": [
+    "tourbox_coloring",
+    "hid_coloring"
+  ],
+  "wheel": [
+    "color.selector",
+    "color.history",
+    "color.swap",
+    "edit.fill",
+    "layer.new",
+    "layer.clip",
+    "selection.deselect",
+    "file.save",
+    "tool.brush",
+    "tool.eraser",
+    "tool.fill",
+    "brush.previous",
+    "color.darker",
+    "color.lighter",
+    "color.reset",
+    "window.presets",
+    "edit.copyMerged",
+    "edit.paste",
+    "layer.duplicate",
+    "edit.hsv",
+    "edit.levels",
+    "selection.invert",
+    "canvas.mirror",
+    "canvas.fit"
+  ]
+}

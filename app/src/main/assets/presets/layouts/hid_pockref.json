@@ -1,0 +1,19 @@
+{
+  "hid": true,
+  "bindings": [
+    {"control": "slot1", "action": "image.previous"},
+    {"control": "slot2", "action": "image.next"},
+    {"control": "slot3", "action": "canvas.zoom.out"},
+    {"control": "slot4", "action": "canvas.zoom.in"},
+    {"control": "slot5", "action": "canvas.focus"},
+    {"control": "slot6", "action": "canvas.fit"},
+    {"control": "slot7", "action": "@wheel"},
+    {"control": "slot1", "action": "edit.undo", "prefix": "slot8"},
+    {"control": "slot2", "action": "edit.redo", "prefix": "slot8"},
+    {"control": "slot3", "action": "selection.all", "prefix": "slot8"},
+    {"control": "slot4", "action": "selection.deselect", "prefix": "slot8"},
+    {"control": "slot5", "action": "selection.group", "prefix": "slot8"},
+    {"control": "slot6", "action": "selection.ungroup", "prefix": "slot8"},
+    {"control": "slot7", "action": "layout.pack", "prefix": "slot8"}
+  ]
+}

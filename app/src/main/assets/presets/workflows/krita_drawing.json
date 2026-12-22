@@ -1,0 +1,33 @@
+{
+  "name": "数字绘画",
+  "layouts": [
+    "tourbox_drawing",
+    "hid_drawing"
+  ],
+  "wheel": [
+    "tool.brush",
+    "tool.eraser",
+    "layer.new",
+    "edit.transform",
+    "selection.deselect",
+    "canvas.fit",
+    "canvas.mirror",
+    "file.save",
+    "brush.previous",
+    "window.presets",
+    "window.brushEditor",
+    "tool.fill",
+    "color.selector",
+    "color.history",
+    "canvas.rotate.reset",
+    "window.panels",
+    "edit.cut",
+    "edit.copy",
+    "edit.paste",
+    "selection.all",
+    "selection.invert",
+    "selection.reselect",
+    "layer.group",
+    "layer.clip"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "hid": false,
+  "bindings": [
+    {"control": "SHORT", "action": "edit.undo"},
+    {"control": "TALL", "action": "edit.redo"},
+    {"control": "SIDE", "action": "canvas.pan"},
+    {"control": "TOP", "action": "tool.sample"},
+    {"control": "KNOB_CCW", "action": "brush.size.decrease"},
+    {"control": "KNOB_CW", "action": "brush.size.increase"},
+    {"control": "SCROLL_DOWN", "action": "canvas.zoom.out"},
+    {"control": "SCROLL_UP", "action": "canvas.zoom.in"},
+    {"control": "DIAL_CCW", "action": "brush.opacity.decrease"},
+    {"control": "DIAL_CW", "action": "brush.opacity.increase"},
+    {"control": "TOUR", "action": "@wheel"},
+    {"control": "C1", "action": "color.swap"},
+    {"control": "C2", "action": "tool.fill"},
+    {"control": "DPAD_UP", "action": "layer.above"},
+    {"control": "DPAD_DOWN", "action": "layer.below"},
+    {"control": "DPAD_LEFT", "action": "tool.brush"},
+    {"control": "DPAD_RIGHT", "action": "tool.eraser"},
+    {"control": "KNOB_CLICK", "action": "brush.size.drag"},
+    {"control": "SCROLL_CLICK", "action": "canvas.fit"},
+    {"control": "DIAL_CLICK", "action": "layer.new"}
+  ]
+}

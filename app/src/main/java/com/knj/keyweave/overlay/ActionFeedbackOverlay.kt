@@ -1,0 +1,131 @@
+package com.knj.keyweave.overlay
+
+import android.accessibilityservice.AccessibilityService
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.view.Gravity
+import android.view.WindowInsets
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.knj.keyweave.ui.KeyWeaveManagementTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+internal class ActionFeedbackOverlay(
+    private val service: AccessibilityService,
+    private val scope: CoroutineScope,
+) : SavedStateRegistryOwner {
+    override val lifecycle = LifecycleRegistry(this)
+    private val savedState = SavedStateRegistryController.create(this)
+    override val savedStateRegistry get() = savedState.savedStateRegistry
+    private val manager = service.getSystemService(WindowManager::class.java)
+    private val view = ComposeView(service)
+    private var params: WindowManager.LayoutParams? = null
+    private var message by mutableStateOf("")
+    private var successful by mutableStateOf(true)
+    private var visible by mutableStateOf(false)
+    private var dismissJob: Job? = null
+
+    fun show(text: String, success: Boolean, bounds: Rect, durationMs: Int) {
+        if (text.isBlank() || bounds.isEmpty) return
+        message = text
+        successful = success
+        visible = true
+        val density = view.resources.displayMetrics.density
+        val metrics = manager.maximumWindowMetrics
+        val display = metrics.bounds
+        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+        )
+        val window = params ?: WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.RIGHT
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            title = "KeyWeave · 操作提示"
+        }.also {
+            params = it
+            savedState.performRestore(null)
+            view.setViewTreeLifecycleOwner(this)
+            view.setViewTreeSavedStateRegistryOwner(this)
+            lifecycle.currentState = Lifecycle.State.RESUMED
+            view.setContent { KeyWeaveManagementTheme { Content() } }
+        }
+        window.x = ActionFeedbackPlacement.trailingOffsetPx(display.right, bounds.right, insets.right, density)
+        window.y = ActionFeedbackPlacement.topOffsetPx(bounds.top, display.top + insets.top, density) - display.top
+        try {
+            if (view.parent == null) manager.addView(view, window) else manager.updateViewLayout(view, window)
+        } catch (_: RuntimeException) {
+            remove()
+            return
+        }
+        dismissJob?.cancel()
+        dismissJob = scope.launch {
+            delay(durationMs.toLong())
+            visible = false
+        }
+    }
+
+    fun remove() {
+        dismissJob?.cancel()
+        dismissJob = null
+        visible = false
+        if (view.parent != null) runCatching { manager.removeViewImmediate(view) }
+        view.disposeComposition()
+        lifecycle.currentState = Lifecycle.State.DESTROYED
+        params = null
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Content() {
+        AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(animationSpec = tween(180))) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = if (successful) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.errorContainer,
+                contentColor = if (successful) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onErrorContainer,
+                shadowElevation = 6.dp,
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}

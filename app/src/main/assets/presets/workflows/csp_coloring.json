@@ -1,0 +1,33 @@
+{
+  "name": "分层上色",
+  "layouts": [
+    "tourbox_coloring",
+    "hid_coloring"
+  ],
+  "wheel": [
+    "tool.brush",
+    "color.transparent",
+    "color.swap",
+    "edit.fill",
+    "layer.new",
+    "layer.clip",
+    "selection.deselect",
+    "file.save",
+    "tool.fill",
+    "tool.blend",
+    "tool.eyedropper",
+    "tool.eraser",
+    "selection.auto",
+    "selection.tool",
+    "layer.pick",
+    "layer.color",
+    "edit.copy",
+    "edit.paste",
+    "edit.transform",
+    "edit.hsv",
+    "selection.invert",
+    "selection.reselect",
+    "layer.group",
+    "canvas.fit"
+  ]
+}

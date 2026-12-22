@@ -1,0 +1,103 @@
+{
+  "id": "pockref",
+  "name": "PockRef",
+  "aliases": [
+    "PockRef",
+    "参考图板",
+    "参考图",
+    "图板整理"
+  ],
+  "category": "参考图板",
+  "packages": [
+    "com.pockref.app"
+  ],
+  "version": 3,
+  "support": "Android · 40 个主窗口快捷键 · 1 个悬浮窗专用动作",
+  "hint": "主窗口快捷键基于 PockRef Android 2.5.13。使用支持联动的 PockRef 悬浮窗时，可在「悬浮窗联动」中选择悬停、最近操作或手动接管。裁切、标注和锁定时部分操作受限。",
+  "sources": [
+    "https://github.com/KangNa-K/PockRef"
+  ],
+  "actions": [
+    {"id": "edit.undo", "name": "撤销", "category": "常用", "keys": ["CTRL_LEFT", "Z"]},
+    {"id": "edit.redo", "name": "重做", "category": "常用", "keys": ["CTRL_LEFT", "SHIFT_LEFT", "Z"]},
+    {"id": "file.save", "name": "保存图板", "category": "常用", "keys": ["CTRL_LEFT", "S"]},
+    {"id": "file.import", "name": "导入图片", "category": "常用", "keys": ["CTRL_LEFT", "I"]},
+    {"id": "edit.paste", "name": "粘贴图片", "category": "常用", "keys": ["CTRL_LEFT", "V"]},
+    {"id": "layout.pack", "name": "一键排版", "category": "常用", "keys": ["CTRL_LEFT", "P"]},
+    {"id": "file.open", "name": "首页打开图板", "category": "图板与导出", "keys": ["CTRL_LEFT", "L"]},
+    {"id": "file.export", "name": "导出画布", "category": "图板与导出", "keys": ["CTRL_LEFT", "E"]},
+    {"id": "file.exportImages", "name": "导出选中图片", "category": "图板与导出", "keys": ["CTRL_LEFT", "SHIFT_LEFT", "I"]},
+    {"id": "selection.all", "name": "全选", "category": "选区与编组", "keys": ["CTRL_LEFT", "A"]},
+    {"id": "selection.deselect", "name": "取消选择或退出组", "category": "选区与编组", "keys": ["ESCAPE"]},
+    {"id": "edit.duplicate", "name": "创建副本", "category": "选区与编组", "keys": ["CTRL_LEFT", "D"]},
+    {"id": "edit.delete", "name": "删除选中项", "category": "选区与编组", "keys": ["FORWARD_DEL"]},
+    {"id": "selection.group", "name": "编组", "category": "选区与编组", "keys": ["CTRL_LEFT", "G"]},
+    {"id": "selection.ungroup", "name": "解散组", "category": "选区与编组", "keys": ["CTRL_LEFT", "SHIFT_LEFT", "G"]},
+    {"id": "selection.lock", "name": "锁定或解锁选中项", "category": "选区与编组", "keys": ["ALT_LEFT", "L"]},
+    {"id": "canvas.lock", "name": "全局锁定或解锁", "category": "选区与编组", "keys": ["CTRL_LEFT", "R"]},
+    {"id": "canvas.focus", "name": "聚焦选区", "category": "画布操作", "keys": ["SPACE"]},
+    {"id": "canvas.fit", "name": "显示整个图板", "category": "画布操作", "keys": ["CTRL_LEFT", "SPACE"]},
+    {"id": "image.previous", "name": "上一张", "category": "画布操作", "keys": ["DPAD_LEFT"]},
+    {"id": "image.next", "name": "下一张", "category": "画布操作", "keys": ["DPAD_RIGHT"]},
+    {"id": "canvas.zoom.in", "name": "放大画布", "category": "画布操作", "keys": ["CTRL_LEFT", "PLUS"]},
+    {"id": "canvas.zoom.out", "name": "缩小画布", "category": "画布操作", "keys": ["CTRL_LEFT", "MINUS"]},
+    {"id": "canvas.zoom.reset", "name": "缩放至 100%", "category": "画布操作", "keys": ["CTRL_LEFT", "0"]},
+    {"id": "image.gray", "name": "灰度", "category": "图片处理", "keys": ["ALT_LEFT", "G"]},
+    {"id": "image.flipH", "name": "水平镜像", "category": "图片处理", "keys": ["ALT_LEFT", "SHIFT_LEFT", "H"]},
+    {"id": "image.flipV", "name": "垂直镜像", "category": "图片处理", "keys": ["ALT_LEFT", "SHIFT_LEFT", "V"]},
+    {"id": "image.reset", "name": "复原变换", "category": "图片处理", "keys": ["CTRL_LEFT", "SHIFT_LEFT", "T"]},
+    {"id": "image.crop", "name": "裁切图片", "category": "图片处理", "keys": ["CTRL_LEFT", "ALT_LEFT", "SHIFT_LEFT", "C"]},
+    {"id": "image.markup", "name": "进入标注", "category": "图片处理", "keys": ["CTRL_LEFT", "SHIFT_LEFT", "D"]},
+    {"id": "image.front", "name": "置顶", "category": "排列与对齐", "keys": ["DPAD_UP"]},
+    {"id": "image.back", "name": "置底", "category": "排列与对齐", "keys": ["DPAD_DOWN"]},
+    {"id": "align.left", "name": "左对齐", "category": "排列与对齐", "keys": ["CTRL_LEFT", "DPAD_LEFT"]},
+    {"id": "align.right", "name": "右对齐", "category": "排列与对齐", "keys": ["CTRL_LEFT", "DPAD_RIGHT"]},
+    {"id": "align.top", "name": "顶部对齐", "category": "排列与对齐", "keys": ["CTRL_LEFT", "DPAD_UP"]},
+    {"id": "align.bottom", "name": "底部对齐", "category": "排列与对齐", "keys": ["CTRL_LEFT", "DPAD_DOWN"]},
+    {"id": "align.width", "name": "等宽排列", "category": "排列与对齐", "keys": ["CTRL_LEFT", "ALT_LEFT", "DPAD_RIGHT"]},
+    {"id": "align.height", "name": "等高排列", "category": "排列与对齐", "keys": ["CTRL_LEFT", "ALT_LEFT", "DPAD_LEFT"]},
+    {"id": "window.toggle_minimal", "name": "切换极简模式", "category": "悬浮窗专用", "keys": ["TAB"]},
+    {"id": "window.settings", "name": "设置", "category": "设置与帮助", "keys": ["CTRL_LEFT", "U"]},
+    {"id": "window.help", "name": "快捷键", "category": "设置与帮助", "keys": ["F1"]}
+  ],
+  "pairs": [
+    {
+      "name": "画布缩放",
+      "negative": "canvas.zoom.out",
+      "positive": "canvas.zoom.in"
+    },
+    {
+      "name": "切换图片",
+      "negative": "image.previous",
+      "positive": "image.next"
+    },
+    {
+      "name": "撤销与重做",
+      "negative": "edit.undo",
+      "positive": "edit.redo"
+    },
+    {
+      "name": "置底与置顶",
+      "negative": "image.back",
+      "positive": "image.front"
+    },
+    {
+      "name": "左右对齐",
+      "negative": "align.left",
+      "positive": "align.right"
+    },
+    {
+      "name": "底部与顶部对齐",
+      "negative": "align.bottom",
+      "positive": "align.top"
+    },
+    {
+      "name": "等高与等宽",
+      "negative": "align.height",
+      "positive": "align.width"
+    }
+  ],
+  "workflows": [
+    "pockref"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "hid": true,
+  "bindings": [
+    {"control": "slot1", "action": "edit.undo"},
+    {"control": "slot2", "action": "edit.redo"},
+    {"control": "slot3", "action": "canvas.pan"},
+    {"control": "slot4", "action": "tool.sample"},
+    {"control": "slot5", "action": "brush.size.decrease"},
+    {"control": "slot6", "action": "brush.size.increase"},
+    {"control": "slot7", "action": "tool.eraser"},
+    {"control": "slot8", "action": "@wheel"}
+  ]
+}

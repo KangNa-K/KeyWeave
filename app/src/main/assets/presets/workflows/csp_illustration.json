@@ -1,0 +1,33 @@
+{
+  "name": "插画绘制",
+  "layouts": [
+    "tourbox_drawing",
+    "hid_drawing"
+  ],
+  "wheel": [
+    "tool.pen",
+    "tool.eraser",
+    "layer.new",
+    "edit.transform",
+    "selection.deselect",
+    "canvas.fit",
+    "window.panels",
+    "file.save",
+    "tool.brush",
+    "tool.blend",
+    "tool.fill",
+    "color.transparent",
+    "tool.eyedropper",
+    "selection.tool",
+    "selection.auto",
+    "layer.move",
+    "edit.cut",
+    "edit.copy",
+    "edit.paste",
+    "selection.all",
+    "selection.invert",
+    "selection.reselect",
+    "layer.group",
+    "layer.clip"
+  ]
+}
