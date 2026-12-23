@@ -1,8 +1,8 @@
 {
-  "versionCode": 69,
-  "versionName": "1.9.6",
-  "sha256": "70083edd837336030e1f4e0068d8b364eef69d3a7d9f5637c89aab174c4e2e97",
-  "size": 2359491,
-  "notes": "# KeyWeave 1.9.6\n\n- TourBox 蓝牙连接会等待系统配对完成，并在上一次连接释放后再连接，减少 Lite BT、Elite Plus 等设备反复重连的问题。\n- 普通掉线会逐步延长重试间隔。遇到配对认证错误会暂停自动重连，可在系统蓝牙设置中处理后手动连接。\n- 在 TourBox 连接页展开「蓝牙诊断」，可查看并复制系统键盘、配对和专用通道状态，以及最近的失败步骤。\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/922291705"
+  "versionCode": 70,
+  "versionName": "1.9.7",
+  "sha256": "3ac91ca99676f03b76077db58868eb968b5b057b530972d4024904efc504fdb6",
+  "size": 2407423,
+  "notes": "# KeyWeave 1.9.7\n\n- 修复 TourBox 从有线切换到蓝牙后，「录入按钮」等待实体按键却无响应的问题。开始录入前会清理残留按下状态，录入时也能重新捕获此前丢失松开事件的按键。\n- 重做工作区导航，新增左上角导航入口，并重新整理设备与连接、自定义菜单、设置与更新等页面。\n- 优化映射工作台、方案管理、设备图和交互反馈；编辑或删除映射后保留当前统计上下文。\n- 扩充界面与设备交互回归测试。\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/928535138"
 }
