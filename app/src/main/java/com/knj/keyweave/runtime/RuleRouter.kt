@@ -33,6 +33,7 @@ internal class RuleRouter {
     fun updateProfile(profile: Profile) { index = RuleIndex(profile) }
 
     fun isPressed(input: Input): Boolean = input.normalized() in pressed
+    fun pressedStamp(input: Input): Long? = pressed[input.normalized()]?.stamp
 
     /** Inspect the same effective rules as down(), without arming or consuming a prefix. */
     fun preview(

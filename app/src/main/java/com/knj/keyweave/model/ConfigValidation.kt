@@ -254,6 +254,14 @@ object ConfigValidation {
                     require(rule.packageName != null && action.label.isNotBlank()) { "待重录映射缺少应用或按键名称" }
                 }
                 if (action is OutputAction.OpenMenu) require(action.menuId in menus) { "映射引用的菜单不存在" }
+                if (action is OutputAction.OpenMenu && action.gyroWheel) {
+                    require(isGyroButtonKeyCode(action.wheelSelectionButtonCode)) { "工具轮内圈切换键无效" }
+                    val trigger = rule.trigger.control as? InputControl.Key
+                    val triggerCode = trigger?.keyCode
+                    require(action.wheelSelectionButtonCode == 0 || action.wheelSelectionButtonCode != triggerCode) {
+                        "工具轮内圈切换键不能与触发键相同"
+                    }
+                }
                 validateAction(action, rule.packageName)
             }
         }
@@ -343,7 +351,9 @@ object ConfigValidation {
 
     private fun validateAction(action: OutputAction, packageName: String?) {
         when (action) {
-            is OutputAction.OpenMenu -> Unit
+            is OutputAction.OpenMenu -> require(isGyroButtonKeyCode(action.wheelSelectionButtonCode)) {
+                "工具轮内圈切换键无效"
+            }
             OutputAction.Passthrough, is OutputAction.System, is OutputAction.PendingTouch -> Unit
             is OutputAction.KeyStroke -> {
                 validateKeys(action.keys)

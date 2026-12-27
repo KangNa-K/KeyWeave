@@ -54,7 +54,7 @@ class MappingDraftTest {
     private val rule = Rule("cw", device.id, trigger, "example.paint", positive, preset = origin)
 
     @Test
-    fun joyConSlotCanBeSavedAndRestoredAsGyroWheelBinding() {
+    fun gyroWheelBindingStoresItsOwnSelectionButton() {
         val joyCon = DeviceIdentity("joycon-left", "Nintendo Switch Left Joy-Con", Transport.HID)
         val wheel = ActionMenu("paint-wheel", "画笔工具轮", wheel = true)
         val signal = InputControl.Key(0x2000 + 547, 547)
@@ -72,21 +72,24 @@ class MappingDraftTest {
             control = key,
             kind = ActionKind.GYRO_WHEEL,
             menuId = wheel.id,
+            wheelSelectionButtonCode = KeyEvent.KEYCODE_BUTTON_L1,
         )
 
         assertNull(draft.issue(before))
         val saved = draft.saveTo(before)
         ConfigValidation.validate(saved)
         val settings = saved.hidSettings.getValue(joyCon.id).gyro
-        assertTrue(settings.enabled)
-        assertEquals(signal.keyCode, settings.wheelButtonCode)
-        assertEquals(wheel.id, settings.wheelMenuId)
-        assertEquals(OutputAction.OpenMenu(wheel.id), saved.activeProfile.rules.single().action)
+        assertFalse(settings.enabled)
+        val action = OutputAction.OpenMenu(wheel.id, gyroWheel = true,
+            wheelSelectionButtonCode = KeyEvent.KEYCODE_BUTTON_L1)
+        assertEquals(action, saved.activeProfile.rules.single().action)
+        assertEquals(action, ConfigStore.decode(ConfigStore.encode(saved)).activeProfile.rules.single().action)
 
         val reopened = MappingDraft.from("default", saved.activeProfile.rules.single(),
             menus = saved.activeProfile.menus, hidSettings = saved.hidSettings.getValue(joyCon.id))
         assertEquals(ActionKind.GYRO_WHEEL, reopened.kind)
         assertEquals(wheel.id, reopened.menuId)
+        assertEquals(KeyEvent.KEYCODE_BUTTON_L1, reopened.wheelSelectionButtonCode)
 
         val scoped = reopened.copy(id = "app-dial", original = null, packageName = "org.krita",
             kind = ActionKind.Q36_MOTION_DIAL, menuId = null,

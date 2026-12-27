@@ -6,6 +6,7 @@ import android.system.OsConstants
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.isMicro
 import com.knj.keyweave.model.JoyConDirections
+import com.knj.keyweave.model.JoyConEdge
 import com.knj.keyweave.model.isLeftJoyCon
 import com.knj.keyweave.model.isRightJoyCon
 import com.knj.keyweave.model.joyConLayout
@@ -13,6 +14,7 @@ import java.io.BufferedReader
 import java.io.Closeable
 import java.io.File
 import java.util.Timer
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.schedule
 import kotlin.concurrent.thread
 
@@ -50,6 +52,7 @@ internal class ShellInputProbe(
     private val joyCon = if (wheelsOnly) device.joyConLayout() else null
     private val readStick = stickOnly || joyCon != null
     private val processes = mutableSetOf<Process>()
+    private val joyConPresses = ConcurrentHashMap<Int, Long>()
     private var started = false
     @Volatile private var closed = false
 
@@ -297,8 +300,21 @@ internal class ShellInputProbe(
 
     @Synchronized
     private fun emit(message: String) {
-        if (!closed) update(message, false)
+        if (closed) return
+        val timed = if (message.startsWith("JOY:") && message != "JOY:READY") {
+            val frame = "$message:${System.nanoTime()}"
+            JoyConEdge.decode(frame)?.let { edge ->
+                if (edge.down) joyConPresses[edge.slot] = edge.timestampNanos
+                else joyConPresses.remove(edge.slot)
+            }
+            frame
+        } else message
+        update(timed, false)
     }
+
+    // The output bridge checks the same press even if the app has not received its release yet.
+    fun isJoyConHeld(slot: Int, pressedAtNanos: Long): Boolean =
+        !closed && joyConPresses[slot] == pressedAtNanos
 
     private fun discover(): HidProbeTarget? {
         val dump = spawn(listOf("/system/bin/dumpsys", "input"))

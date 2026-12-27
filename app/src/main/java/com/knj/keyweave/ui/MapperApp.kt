@@ -74,6 +74,7 @@ import com.knj.keyweave.model.CustomDeviceTemplate
 import com.knj.keyweave.model.customDeviceIdentities
 import com.knj.keyweave.model.saveCustomDevice
 import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.isGyroButtonKeyCode
 import com.knj.keyweave.model.SendMode
 import com.knj.keyweave.model.Profile
 import com.knj.keyweave.model.allRules
@@ -187,6 +188,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     var operation by remember { mutableStateOf<Operation?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var apps by remember { mutableStateOf<List<UiApp>>(emptyList()) }
+    var appListLoadFailed by remember { mutableStateOf(false) }
     var appRequest by remember { mutableStateOf<AppRequest?>(null) }
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
     var continueAfterEditing by remember { mutableStateOf<PendingNavigation?>(null) }
@@ -214,6 +216,15 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         mutableStateOf(startupPreferences.getStringSet(REMOVED_DEVICES, null).orEmpty())
     }
     val connectedIds = state.devices.filter { it.connected }.map { it.identity.id }.toSet()
+    LaunchedEffect(host) {
+        try {
+            apps = host.listApps()
+            appListLoadFailed = false
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            appListLoadFailed = true
+        }
+    }
     LaunchedEffect(connectedIds, removedDevices) {
         if (connectedIds.any { it in removedDevices }) {
             removedDevices = removedDevices - connectedIds
@@ -798,6 +809,9 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         state.loadError?.takeUnless { it == dismissedLoadError }?.let { message ->
             ErrorMessage(message) { dismissedLoadError = message }
         }
+        if (page == Page.PRESETS && appListLoadFailed) {
+            ErrorMessage("无法读取已安装应用，可继续预览。")
+        }
         if (!planManagerOpen && !tourBoxConnectionOpen) {
             error?.let { ErrorMessage(it) { error = null } }
         }
@@ -978,14 +992,6 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                 }
                             } else when (page) {
                                 Page.PRESETS -> {
-                                    LaunchedEffect(host) {
-                                        try {
-                                            apps = host.listApps()
-                                        } catch (failure: Exception) {
-                                            if (failure is CancellationException) throw failure
-                                            error = "无法读取已安装应用，可继续预览。"
-                                        }
-                                    }
                                     PresetLibrary(host, state, apps, appScope, selectedDevice, tourBoxModel,
                                         pageStatus = pageStatus,
                                         catalogError = catalogError,
@@ -1304,6 +1310,20 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                 availableGestures = availableGestures,
                                                 apps = apps,
                                                 onChange = ::revise,
+                                                onCaptureWheelSelection = {
+                                                    val targetDeviceId = editing.deviceId
+                                                    run("录入内圈切换键", listening = true, learningDevice = device) {
+                                                        val learned = host.learnInput(targetDeviceId)
+                                                        check(learned.device.id == targetDeviceId) { "请在当前绑定所属的设备上录入切换键。" }
+                                                        val key = learned.control as? InputControl.Key
+                                                            ?: error("内圈切换键必须是实体按键。")
+                                                        check(key.keyCode != 0 && isGyroButtonKeyCode(key.keyCode)) { "无法识别该实体按键，请重试。" }
+                                                        check(key.keyCode != (editing.control as? InputControl.Key)?.keyCode) {
+                                                            "内圈切换键不能与当前触发键相同。"
+                                                        }
+                                                        revise(editing.copy(wheelSelectionButtonCode = key.keyCode))
+                                                    }
+                                                },
                                                 onBack = { navigate(preserveStatisticsOrigin = true, action = ::finishEditor) },
                                                 onAccess = ::openAccess,
                                                 onLearn = { prefix ->
@@ -1672,7 +1692,12 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     appRequest?.let { request ->
         val configured = profile?.rules.orEmpty().mapNotNull { it.packageName }.distinct()
         AppPicker(
-            load = { (host.listApps() + apps).distinctBy { it.packageName }.also { apps = it } },
+            load = {
+                (host.listApps() + apps).distinctBy { it.packageName }.also {
+                    apps = it
+                    appListLoadFailed = false
+                }
+            },
             configured = configured,
             onDismiss = { appRequest = null },
             onPick = { app ->

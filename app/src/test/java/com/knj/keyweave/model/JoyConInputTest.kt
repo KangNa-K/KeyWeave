@@ -10,6 +10,15 @@ class JoyConInputTest {
     private val left = DeviceIdentity("left", "Nintendo Switch Left Joy-Con", Transport.HID, 0x057e, 0x2006)
     private val right = left.copy(id = "right", name = "Nintendo Switch Right Joy-Con", productId = 0x2007)
 
+    @Test fun staleBridgePressCannotStartAMappingButReleaseStillStopsIt() {
+        val pressed = requireNotNull(JoyConEdge.decode("JOY:17:1:1000000000"))
+        val released = requireNotNull(JoyConEdge.decode("JOY:17:0:2000000000"))
+        assertTrue(pressed.shouldDispatch(1_010_000_000L))
+        assertFalse(pressed.shouldDispatch(14_000_000_000L))
+        assertTrue(released.shouldDispatch(14_000_000_000L))
+        assertNull(JoyConEdge.decode("JOY:17:2:1000000000"))
+    }
+
     @Test fun driftDiagonalsReversalAndRecenterProduceOnlyEdgesOnTheirOwnSide() {
         val directions = JoyConDirections()
         val edges = mutableListOf<Int>()

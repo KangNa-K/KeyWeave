@@ -69,6 +69,18 @@ internal class KeyboardKeyState(
     }
 
     @Synchronized
+    fun tap(owner: Long, keyCodes: IntArray, targetUid: Int, hold: () -> Unit): Boolean {
+        if (!press(owner, keyCodes, targetUid)) return false
+        val released: Boolean
+        try {
+            hold()
+        } finally {
+            released = release(owner, sendKeyUps = true)
+        }
+        return released
+    }
+
+    @Synchronized
     fun release(owner: Long, sendKeyUps: Boolean): Boolean {
         val keys = owners.remove(owner) ?: return true
         var ok = true

@@ -229,7 +229,11 @@ data class ReRecordScope(val packageName: String?, val deviceId: String, val pla
 @Serializable
 sealed interface OutputAction {
     @Serializable @SerialName("openMenu")
-    data class OpenMenu(val menuId: String) : OutputAction
+    data class OpenMenu(
+        val menuId: String,
+        val gyroWheel: Boolean = false,
+        val wheelSelectionButtonCode: Int = 0,
+    ) : OutputAction
 
     @Serializable @SerialName("passthrough")
     data object Passthrough : OutputAction

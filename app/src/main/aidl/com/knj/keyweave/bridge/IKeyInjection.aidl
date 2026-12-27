@@ -9,6 +9,8 @@ interface IKeyInjection {
     boolean press(long owner, in int[] keyCodes, int targetUid) = 3;
     boolean repeat(long owner, int repeatCount, int flags) = 17;
     boolean release(long owner, boolean sendKeyUps) = 6;
+    boolean tap(long owner, in int[] keyCodes, int targetUid,
+                @nullable IBinder triggerProbe, int triggerSlot, long triggerAtNanos) = 18;
     boolean releaseAll() = 5;
     boolean listenStylus(IStylusListener listener) = 7;
     void unlistenStylus(IStylusListener listener) = 8;

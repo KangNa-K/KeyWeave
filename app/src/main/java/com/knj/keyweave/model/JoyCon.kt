@@ -68,6 +68,27 @@ internal fun HidDiagram.joyConControls() = buildMap {
     }
 }
 
+internal data class JoyConEdge(val slot: Int, val down: Boolean, val timestampNanos: Long) {
+    // A delayed release still owns the matching press. A delayed press can
+    // otherwise start an action after the bridge has already seen it released.
+    fun shouldDispatch(nowNanos: Long): Boolean = !down || nowNanos - timestampNanos in 0..250_000_000L
+
+    companion object {
+        fun decode(message: String): JoyConEdge? {
+            val fields = message.split(':')
+            if (fields.size != 4 || fields[0] != "JOY") return null
+            val slot = fields[1].toIntOrNull() ?: return null
+            val down = when (fields[2]) {
+                "1" -> true
+                "0" -> false
+                else -> return null
+            }
+            val timestamp = fields[3].toLongOrNull() ?: return null
+            return JoyConEdge(slot, down, timestamp)
+        }
+    }
+}
+
 /** A separate release threshold keeps a partially tilted stick from repeating presses. */
 internal class JoyConDirections {
     private var held = 0

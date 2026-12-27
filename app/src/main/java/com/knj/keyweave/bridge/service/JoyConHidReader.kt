@@ -1,5 +1,6 @@
 package com.knj.keyweave.bridge.service
 
+import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -135,35 +136,83 @@ internal class JoyConHidReader private constructor(
     // Output report 0x01, packet counter, neutral rumble for both motors, subcommand and value.
     private fun command(id: Byte, value: Byte): Boolean {
         val packet = ByteArray(49)
-        byteArrayOf(1, sequence++.toByte(), 0, 1, 64, 64, 0, 1, 64, 64, id, value).copyInto(packet)
+        byteArrayOf(1, (sequence++ and 0x0f).toByte(), 0, 1, 64, 64, 0, 1, 64, 64, id, value).copyInto(packet)
         return Os.write(fd, packet, 0, packet.size) == packet.size
     }
 
+    private enum class SetupCommand(val id: Byte, val value: Byte, val action: String) {
+        REPORT_MODE(0x03, 0x30, "切换报告模式"),
+        ENABLE_IMU(0x40, 1, "启用体感"),
+    }
+
     fun read(right: Boolean, closed: () -> Boolean, emit: (String) -> Unit): String {
-        val poll = StructPollfd().also { it.fd = fd; it.events = OsConstants.POLLIN.toShort() }
+        val poll = arrayOf(StructPollfd().also { it.fd = fd; it.events = OsConstants.POLLIN.toShort() })
         val report = ByteArray(64)
         var emptyFrames = 0
         var ready = false
+        var pending: SetupCommand? = null
+        var attempts = 0
+        var retryAt = 0L
+        var acknowledged: Boolean? = null
+
+        fun request(next: SetupCommand) {
+            pending = next
+            attempts = 0
+            retryAt = 0L
+            acknowledged = null
+        }
+
         while (!closed()) {
-            if (Os.poll(arrayOf(poll), 100) == 0) continue
-            if (closed() || poll.revents.toInt() and OsConstants.POLLIN == 0) break
+            val setup = pending
+            val now = SystemClock.elapsedRealtime()
+            if (setup != null && now >= retryAt) {
+                // A write or ACK alone does not establish that the requested reports are arriving.
+                if (attempts == 3) {
+                    val reason = when (acknowledged) {
+                        true -> "已确认，未收到所需的报告"
+                        false -> "手柄拒绝命令"
+                        null -> "未收到手柄的命令确认"
+                    }
+                    return "Joy-Con ${setup.action}失败：$reason"
+                }
+                val written = try {
+                    command(setup.id, setup.value)
+                } catch (error: ErrnoException) {
+                    if (error.errno != OsConstants.EAGAIN && error.errno != OsConstants.EINTR) {
+                        return "Joy-Con 无法${setup.action}：写入手柄命令失败"
+                    }
+                    false
+                }
+                if (written && setup == SetupCommand.REPORT_MODE) changedMode = true
+                if (written && setup == SetupCommand.ENABLE_IMU) enabledImu = true
+                attempts++
+                retryAt = now + 450
+            }
+
+            if (Os.poll(poll, 100) == 0) continue
+            if (closed() || poll[0].revents.toInt() and OsConstants.POLLIN == 0) break
             val size = Os.read(fd, report, 0, report.size)
             if (size <= 0 || closed()) break
-            if (size == 12 && report[0] == 0x3f.toByte() && !changedMode && writable && !ready) {
-                changedMode = command(0x03, 0x30)
-                if (!changedMode) break
+            if (size >= 15 && report[0] == 0x21.toByte() && report[14] == pending?.id) {
+                acknowledged = report[13].toInt() and 0x80 != 0
+            }
+            if (size == 12 && report[0] == 0x3f.toByte() && pending == null && !ready) {
+                if (!writable) return "Joy-Con 体感需要切换报告模式，但系统只允许读取"
+                request(SetupCommand.REPORT_MODE)
             }
             if (size != 49 || report[0] != 0x30.toByte()) continue
+            if (pending == SetupCommand.REPORT_MODE) pending = null
             val valid = joyConMotion(report, size, right, System.nanoTime()) { message ->
                 if (!ready) {
                     ready = true
+                    pending = null
                     emit("GYRO_READY")
                 }
                 emit(message)
             }
-            if (!valid && !ready && ++emptyFrames == 6) {
-                if (!writable || !command(0x40, 1)) return "系统允许读取 Joy-Con 报告，但无法启用体感"
-                enabledImu = true
+            if (!valid && !ready && pending == null && ++emptyFrames >= 6) {
+                if (!writable) return "系统允许读取 Joy-Con 报告，但无法启用体感"
+                request(SetupCommand.ENABLE_IMU)
             }
         }
         return "Joy-Con 体感连接已结束"

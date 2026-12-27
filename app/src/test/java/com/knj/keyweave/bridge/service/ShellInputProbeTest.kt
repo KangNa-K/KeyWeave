@@ -1,6 +1,7 @@
 package com.knj.keyweave.bridge.service
 
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.JoyConEdge
 import com.knj.keyweave.model.Transport
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -361,6 +362,7 @@ Input Reader State (Nums of device: 1):
         """.trimIndent()
         fun run(events: String) = runProbe(controller(dump), events, controller(dump),
             wheelsOnly = true, selectedDevice = identity).dropLast(1)
+            .map(::withoutJoyConEdgeTimestamp)
         assertEquals(listOf("JOY:READY", "RAIL:UNAVAILABLE:SL、SR", "JOY:20:1"), run(stream))
         assertEquals(listOf("JOY:READY", "JOY:20:1"), run(stream.replace("0223", "0223  0137  0139")))
         assertEquals(listOf("JOY:READY", "RAIL:UNAVAILABLE:SL", "JOY:20:1"), run(stream.replace("0223", "BTN_TR2")))
@@ -391,18 +393,42 @@ Input Reader State (Nums of device: 1):
                 0003 $x 00000000
                 0003 $y 00000000
                 0000 0000 00000000
+                0003 $x 00007fff
+                0000 0000 00000000
                 0000 0003 00000000
                 0003 $x 00007fff
                 0000 0000 00000000
             """.trimIndent()
             val commands = mutableListOf<List<String>>()
-            val output = runProbe(joyCon(dump), events, joyCon(dump), commands, wheelsOnly = true, selectedDevice = identity)
             val up = if (right) 21 else 17
             val east = up + 3
+            val heldChecks = mutableListOf<Boolean>()
+            var firstPress: JoyConEdge? = null
+            var secondPress: JoyConEdge? = null
+            val output = runProbe(joyCon(dump), events, joyCon(dump), commands,
+                wheelsOnly = true, selectedDevice = identity) { probe, message ->
+                val edge = JoyConEdge.decode(message)
+                if (edge?.slot == east) {
+                    if (edge.down && firstPress == null) firstPress = edge
+                    else if (edge.down) secondPress = edge
+                    heldChecks += probe.isJoyConHeld(east, requireNotNull(firstPress).timestampNanos)
+                    secondPress?.let { heldChecks += probe.isJoyConHeld(east, it.timestampNanos) }
+                } else if (message.contains("同步丢失")) {
+                    heldChecks += probe.isJoyConHeld(east, requireNotNull(secondPress).timestampNanos)
+                }
+            }
             assertEquals("-v110", commands[1][1])
-            assertEquals(listOf("JOY:READY", "JOY:$east:1", "JOY:$up:1", "JOY:$up:0", "JOY:$east:0"), output.dropLast(1))
+            assertEquals(listOf("JOY:READY", "JOY:$east:1", "JOY:$up:1", "JOY:$up:0", "JOY:$east:0", "JOY:$east:1"),
+                output.dropLast(1).map(::withoutJoyConEdgeTimestamp))
+            assertEquals(listOf(true, false, false, true, false), heldChecks)
             assertTrue(output.last().contains("同步丢失"))
         }
+    }
+
+    private fun withoutJoyConEdgeTimestamp(message: String): String {
+        if (!message.startsWith("JOY:") || message == "JOY:READY") return message
+        requireNotNull(JoyConEdge.decode(message))
+        return message.substringBeforeLast(':')
     }
 
     @Test fun wheelModeKeepsStatusAndOnlyReportsWholeStepsOncePerAxis() {
@@ -514,15 +540,18 @@ Input Reader State (Nums of device: 1):
         gyroOnly: Boolean = false,
         selectedDevice: DeviceIdentity = device,
         inputLinks: () -> Map<String, String> = { emptyMap() },
+        inspectUpdate: (ShellInputProbe, String) -> Unit = { _, _ -> },
     ): List<String> {
         val finished = CountDownLatch(1)
         val updates = mutableListOf<String>()
         val completions = mutableListOf<Boolean>()
         var closes = 0
         val responses = listOf(first, stream, second).iterator()
-        val probe = ShellInputProbe(selectedDevice, { message, done ->
+        lateinit var probe: ShellInputProbe
+        probe = ShellInputProbe(selectedDevice, { message, done ->
             updates.add(message)
             completions.add(done)
+            inspectUpdate(probe, message)
             if (done) finished.countDown()
         }, { closes++ }, wheelsOnly, gyroOnly, inputLinks = inputLinks, launch = { command ->
             commands.add(command)

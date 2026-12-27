@@ -4,7 +4,9 @@ import com.knj.keyweave.model.Q36MotionAxis
 import com.knj.keyweave.runtime.Q36DialInput.Direction
 import com.knj.keyweave.ui.PadRotation
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Q36DialInputTest {
@@ -63,6 +65,20 @@ class Q36DialInputTest {
         assertEquals(Direction.RIGHT, dial.step(100))
         dial.sample(.2f, 0f)
         assertEquals(Direction.LEFT, dial.step(101))
+    }
+
+    @Test fun aStepWaitingForTheKeyboardExpiresOrIsInvalidatedByNewMotion() {
+        val dial = Q36DialInput(.12f, 1f, PadRotation.Normal)
+        dial.sampleTilt(.25f, 0f)
+        assertEquals(Direction.RIGHT, dial.step(100))
+        assertTrue(dial.canSend(Direction.RIGHT, 100, 209))
+        assertFalse(dial.canSend(Direction.RIGHT, 100, 210))
+
+        dial.sampleTilt(-.25f, 0f)
+        assertFalse(dial.canSend(Direction.RIGHT, 100, 120))
+        assertEquals(Direction.LEFT, dial.step(120))
+        dial.sampleTilt(0f, 0f)
+        assertFalse(dial.canSend(Direction.LEFT, 120, 130))
     }
 
     @Test fun selectedVerticalAxisIgnoresHorizontalMotionAndReportsUpAndDown() {

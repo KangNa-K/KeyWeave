@@ -292,6 +292,14 @@ internal class GyroMotion(
         pointer.setGroup(this.group)
     }
 
+    fun selectNextGroup(): WheelSelection {
+        group = (group + 1) % 3
+        twist = Math.toRadians(group * 120.0).toFloat()
+        pointer.setGroup(group)
+        selection = WheelSelection(group, centered = true)
+        return selection
+    }
+
     private fun integrate(x: Float, y: Float, z: Float, timestamp: Long) {
         if (lastTimestamp == 0L) {
             lastTimestamp = timestamp

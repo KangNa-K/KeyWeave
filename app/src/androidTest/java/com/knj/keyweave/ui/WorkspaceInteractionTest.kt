@@ -115,6 +115,14 @@ class WorkspaceInteractionTest {
         compose.onNodeWithText("默认方案").assertIsDisplayed()
     }
 
+    @Test fun installedAppNamesAreAvailableInScopePickerAfterLaunch() {
+        val restoration = launch()
+        compose.onAllNodesWithText("全局", useUnmergedTree = true).onFirst().performClick()
+        compose.onNodeWithText("绘画软件").performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("绘画软件").assertIsDisplayed()
+    }
+
     @Test fun planManagerOffersBothScopesAndOpensDirectlyForAllDevices() {
         launch()
         compose.onNodeWithText("默认方案").performClick()

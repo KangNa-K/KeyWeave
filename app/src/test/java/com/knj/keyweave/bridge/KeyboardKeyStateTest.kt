@@ -3,6 +3,7 @@ package com.knj.keyweave.bridge
 import android.view.KeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,6 +110,25 @@ class KeyboardKeyStateTest {
             event.action.takeIf { index % 2 == 1 }
         })
         assertTrue(events.all { it.first.repeatCount == 0 })
+    }
+
+    @Test
+    fun bridgeTapCompletesAChordEvenIfTheHoldIsInterrupted() {
+        val ctrl = KeyEvent.KEYCODE_CTRL_LEFT
+        val brushKey = KeyEvent.KEYCODE_RIGHT_BRACKET
+        assertThrows(InterruptedException::class.java) {
+            state.tap(1, intArrayOf(brushKey, ctrl), 42) {
+                assertTrue(state.isHeld(ctrl))
+                assertTrue(state.isHeld(brushKey))
+                throw InterruptedException()
+            }
+        }
+        assertEquals(listOf(ctrl, brushKey, brushKey, ctrl), events.map { it.first.keyCode })
+        assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP, KeyEvent.ACTION_UP),
+            events.map { it.first.action })
+        assertTrue(events.all { it.second == 42 })
+        assertFalse(state.isHeld(brushKey))
+        assertFalse(state.isHeld(ctrl))
     }
 
     @Test

@@ -118,6 +118,7 @@ internal fun EditorPanel(
     availableGestures: Set<TriggerGesture>,
     apps: List<UiApp>,
     onChange: (MappingDraft) -> Unit,
+    onCaptureWheelSelection: () -> Unit = {},
     onBack: () -> Unit,
     onAccess: (UiAccess) -> Unit,
     onLearn: (Boolean) -> Unit,
@@ -150,7 +151,7 @@ internal fun EditorPanel(
                 if (binding) {
                     BindingEditorHeader(
                         draft, scopeName, fixedTourBoxModel, padLabel, availableGestures, ready,
-                        draft.canUseQ36MotionDial(device), capture, onChange, onBack, onLearn,
+                        draft.canUseQ36MotionDial(device), capture, onChange, onCaptureWheelSelection, onBack, onLearn,
                     )
                 } else RuleEditorHeader(draft, scopeName, device, ready, onChange, onLearn)
                 if (fallback != null) SupportingText("停用后继承全局 · ${fallback.outputLabel(LocalMenus.current)}", maxLines = 2)
@@ -193,6 +194,22 @@ internal fun EditorPanel(
                                     }
                                     if (choices.any { it.id == draft.menuId && !it.enabled }) {
                                         SupportingText("此菜单已停用，启用后才能呼出。")
+                                    }
+                                    if (draft.kind == ActionKind.GYRO_WHEEL) {
+                                        RuleEditorActions {
+                                            OutlinedTextField(
+                                                value = draft.wheelSelectionButtonCode.takeIf { it != 0 }?.let(::keyLabel) ?: "未指定",
+                                                onValueChange = {}, readOnly = true, enabled = ready,
+                                                modifier = Modifier.weight(1f), label = { Text("内圈切换键") }, singleLine = true,
+                                            )
+                                            RuleEditorTonalButton("录入按键", ready, onCaptureWheelSelection)
+                                            if (draft.wheelSelectionButtonCode != 0) {
+                                                RuleEditorTextButton("清除", ready) {
+                                                    onChange(draft.copy(wheelSelectionButtonCode = 0))
+                                                }
+                                            }
+                                        }
+                                        SupportingText("按下此键切换体感工具轮内圈分组。每条绑定可单独设置。")
                                     }
                                 }
                                 ActionKind.KEYS -> KeyActionEditor(draft, ready, capture, onChange)
@@ -370,6 +387,7 @@ private fun BindingEditorHeader(
     canUseQ36MotionDial: Boolean,
     capture: OutputShortcutKeyCapture?,
     onChange: (MappingDraft) -> Unit,
+    onCaptureWheelSelection: () -> Unit,
     onBack: () -> Unit,
     onLearn: (Boolean) -> Unit,
 ) {

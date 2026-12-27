@@ -4,6 +4,7 @@ import com.knj.keyweave.bridge.InputProbe
 import com.knj.keyweave.bridge.modifierMask
 import com.knj.keyweave.model.isMicro
 import com.knj.keyweave.model.JoyConDirections
+import com.knj.keyweave.model.JoyConEdge
 import com.knj.keyweave.model.isLeftJoyCon
 import com.knj.keyweave.model.isRightJoyCon
 import com.knj.keyweave.model.joyConLayout
@@ -17,6 +18,7 @@ import com.knj.keyweave.model.isRotation
 import com.knj.keyweave.model.hidLabel
 import com.knj.keyweave.model.HidSettings
 import com.knj.keyweave.model.GyroGripCalibration
+import com.knj.keyweave.model.withDeviceDefault
 import com.knj.keyweave.model.HidMode
 import com.knj.keyweave.model.isQ36ProKMode
 import com.knj.keyweave.model.isQ36ProXMode
@@ -33,6 +35,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -142,7 +145,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private val joyConReaders = mutableSetOf<HidDevices.Entry>()
     private val railPresses = mutableMapOf<HidDevices.Entry, MutableMap<Int, Long>>()
     private val foregroundSticks = mutableMapOf<HidDevices.Entry, JoyConDirections>()
-    private data class StickPress(val input: RuleRouter.Input, val stamp: Long)
+    private data class JoyConTrigger(val probe: IBinder, val edge: JoyConEdge)
+    private data class StickPress(val input: RuleRouter.Input, val stamp: Long, val trigger: JoyConTrigger?)
     private val stickPresses = mutableMapOf<HidDevices.Entry, MutableMap<Int, StickPress>>()
     private val heldHid = mutableMapOf<HidPress, InputControl.Key>()
     private class Q36Session(val entry: HidDevices.Entry) {
@@ -160,8 +164,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val target: WindowTarget,
         val diagnosticId: Long?,
         val motion: Q36DialInput,
+        val bridgeTap: Boolean,
+        val trigger: JoyConTrigger?,
         var step: Job? = null,
-        var pendingDirection: Q36DialInput.Direction? = null,
     ) {
         @Volatile var active = true
         var reader: java.io.Closeable? = null
@@ -173,12 +178,14 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val press: HidPress,
         val target: WindowTarget,
         val motion: GyroMotion,
+        val selectionButtonCode: Int,
         var wheelTarget: GyroWheelTarget? = null,
         var sensorFailed: Boolean = false,
         var motionDispatcher: LatestMotionFrameDispatcher? = null,
     )
     // A cancelled hold still owns repeats and the matching Android key-up.
     private val gyroPresses = mutableSetOf<HidPress>()
+    private val gyroSelectionPresses = mutableSetOf<HidPress>()
     private var menuGyro: GyroHold? = null
     private val gyroHolds = mutableMapOf<Int, GyroHold>()
     private val gyroReaders = mutableMapOf<Int, java.io.Closeable>()
@@ -919,16 +926,20 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private fun rotatePadVector(device: DeviceIdentity, x: Float, y: Float): Pair<Float, Float> =
         padRotation(device)?.rotateVector(x, y) ?: (x to y)
 
+    private fun gyroGrip(device: DeviceIdentity): GyroGripCalibration =
+        store.config.value.hidSettings[device.id]?.gyro?.gripCalibration ?: GyroGripCalibration()
+
     private fun rotateGyroPadVector(device: DeviceIdentity, x: Float, y: Float): Pair<Float, Float> =
-        applyGripCalibration(device, rotatePadVector(device, x, y))
+        applyGripCalibration(rotatePadVector(device, x, y), gyroGrip(device).withDeviceDefault(device))
 
-    private fun rotateMotionVector(device: DeviceIdentity, x: Float, y: Float): Pair<Float, Float> =
-        if (device.isQ36ProKMode()) {
-            applyGripCalibration(device, Q36MotionInput.screenVector(padRotation(device) ?: PadRotation.Normal, x, y))
-        } else rotateGyroPadVector(device, x, y)
+    private fun rotateMotionVector(device: DeviceIdentity, x: Float, y: Float): Pair<Float, Float> {
+        val vector = if (device.isQ36ProKMode()) {
+            Q36MotionInput.screenVector(padRotation(device) ?: PadRotation.Normal, x, y)
+        } else rotatePadVector(device, x, y)
+        return applyGripCalibration(vector, gyroGrip(device))
+    }
 
-    private fun applyGripCalibration(device: DeviceIdentity, vector: Pair<Float, Float>): Pair<Float, Float> {
-        val calibration = store.config.value.hidSettings[device.id]?.gyro?.gripCalibration ?: GyroGripCalibration()
+    private fun applyGripCalibration(vector: Pair<Float, Float>, calibration: GyroGripCalibration): Pair<Float, Float> {
         if (!calibration.calibrated) return vector
         return GripVectorCalibration.apply(vector.first, vector.second, calibration)
     }
@@ -1049,10 +1060,12 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                         }
                     }
                     entry in joyConReaders && message.startsWith("JOY:") -> {
-                        val slot = message.substringAfter(':').substringBefore(':').toIntOrNull()
-                        val down = message.endsWith(":1")
-                        if (slot != null && slot in 17..24) stickEdge(entry, slot, down)
-                        if (slot != null && slot in 27..30) railEdge(entry, slot, down)
+                        val edge = JoyConEdge.decode(message) ?: return@startWheels
+                        if (!edge.shouldDispatch(System.nanoTime())) return@startWheels
+                        when (edge.slot) {
+                            in 17..24 -> stickEdge(entry, edge.slot, edge.down, JoyConTrigger(session.listenerToken, edge))
+                            in 27..30 -> railEdge(entry, edge.slot, edge.down)
+                        }
                     }
                     message.startsWith("REL:") -> handleWheel(entry, message)
                     !device.readMicroKeys(settings) -> Unit
@@ -1103,7 +1116,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         return true
     }
 
-    private fun stickEdge(entry: HidDevices.Entry, slot: Int, down: Boolean) {
+    private fun stickEdge(entry: HidDevices.Entry, slot: Int, down: Boolean, trigger: JoyConTrigger? = null) {
         val device = entry.identity
         val connection = HidDevices.connection(entry.runtimeId)
         val signal = stickKey(slot)
@@ -1122,7 +1135,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (slot in held) return
         val input = RuleRouter.Input(connection, control)
         val stamp = ++sequence
-        held[slot] = StickPress(input, stamp)
+        held[slot] = StickPress(input, stamp, trigger)
         if (inspectingHid) publishHidSignal(connection, device.id, signal, true)
         handleDown(input, stamp, false, device, entry, rawSignal = signal)
     }
@@ -1429,7 +1442,10 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val gyro = (store.config.value.hidSettings[device.id] ?: defaultHid).gyro
         val input = Q36DialInput(gyro.deadZoneRadiansPerSecond, gyro.sensitivity,
             padRotation(device) ?: PadRotation.Normal, action.axis)
-        val hold = MotionDialHold(control, action, target, diagnosticId, input)
+        val stamp = router.pressedStamp(control)
+        val trigger = stickPresses[entry]?.values?.firstOrNull { it.stamp == stamp }?.trigger
+        val hold = MotionDialHold(control, action, target, diagnosticId, input,
+            bridgeTap = q36 == null && Build.VERSION.SDK_INT >= 34, trigger = trigger)
         motionDials[entry] = hold
         updateDiagnostic(diagnosticId, "沿${action.axis.selectorLabel}方向倾斜手柄")
         if (q36 != null) {
@@ -1470,28 +1486,11 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             stopMotionDial(entry)
             return
         }
-        val direction = hold.motion.step(SystemClock.uptimeMillis())
-        if (direction == null) {
-            if (hold.motion.direction == null) hold.pendingDirection = null
-            return
-        }
-        if (hold.step?.isActive == true) {
-            // Keep the newest direction while the previous key tap is being
-            // released. This lets one button hold change from left to right
-            // without cancelling the output coroutine and losing the change.
-            hold.pendingDirection = direction
-            return
-        }
-        dispatchDialStep(entry, hold, direction)
-    }
-
-    private fun dispatchDialStep(
-        entry: HidDevices.Entry,
-        hold: MotionDialHold,
-        direction: Q36DialInput.Direction,
-    ) {
-        if (!hold.active) return
-        hold.pendingDirection = null
+        // Motion samples keep arriving while a tap is in flight. Let the next
+        // sample choose the next step once the keyboard is free.
+        if (!hold.active || hold.step?.isCompleted == false) return
+        val sampledAt = SystemClock.uptimeMillis()
+        val direction = hold.motion.step(sampledAt) ?: return
         val keys = when (direction) {
             Q36DialInput.Direction.LEFT, Q36DialInput.Direction.UP -> hold.action.leftKeys
             Q36DialInput.Direction.RIGHT, Q36DialInput.Direction.DOWN -> hold.action.rightKeys
@@ -1507,17 +1506,12 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val owner = ++sequence
         hold.step = scope.launch {
             val sent = serialActions.withLock {
-                keyTap(keys, hold.target, owner) {
-                    hold.active && hold.motion.direction == direction
+                keyTap(keys, hold.target, owner, bridgeTap = hold.bridgeTap, trigger = hold.trigger) {
+                    hold.active && hold.motion.canSend(direction, sampledAt, SystemClock.uptimeMillis())
                 }
             }
             updateDiagnostic(hold.diagnosticId, sent.label())
             Log.d("KeyWeaveGyro", "motion dial direction=$direction sent=$sent")
-            if (hold.active) {
-                val next = hold.pendingDirection
-                hold.pendingDirection = null
-                if (next != null) dispatchDialStep(entry, hold, next)
-            }
         }
     }
 
@@ -1526,6 +1520,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         hold.active = false
         hold.step?.cancel()
         hold.reader?.close()
+        Log.d("KeyWeaveGyro", "motion dial stopped runtime=${entry.runtimeId} trigger=${controlLabel(hold.control.control)}")
     }
 
     fun handleKey(event: KeyEvent): Boolean = handleKey(event, q36Vendor = false)
@@ -1561,6 +1556,21 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         ) return true
         if (entry.identity.isMicro) microConsumed(entry, event, connection)?.let { return it }
         val press = HidPress(connection, if (event.scanCode > 0) event.scanCode else -keyCode)
+        val gyroHold = gyroHolds[device.id]
+        val resolvedKeyCode = entry.identity.resolveHidKey(settings, signal)?.keyCode ?: keyCode
+        if (gyroHold != null && gyroHold.selectionButtonCode != 0 &&
+            resolvedKeyCode == gyroHold.selectionButtonCode
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0 && gyroSelectionPresses.add(press)) {
+                    val selection = gyroHold.motion.selectNextGroup()
+                    gyroHold.wheelTarget = selection
+                    if (menuGyro === gyroHold) menuWindow?.setWheelSelection(selection)
+                }
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_UP && gyroSelectionPresses.remove(press)) return true
+        }
         val control = when {
             event.action == KeyEvent.ACTION_UP -> heldHid.remove(press)
             event.action != KeyEvent.ACTION_DOWN -> null
@@ -1618,13 +1628,24 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         // device identity.
         val q36StickMotion = entry.identity.isQ36ProKMode()
         val mappedStickMotion = q36StickMotion || entry.identity.isQ36ProXMode()
-        if (!settings.gyro.enabled && !mappedStickMotion || keyCode == 0 || keyCode != settings.gyro.wheelButtonCode ||
-            entry.runtimeId in gyroHolds || learnRequest != null
+        if (keyCode == 0 || entry.runtimeId in gyroHolds || learnRequest != null
         ) return false
         synchronizeConfig()
         onFocusEvent()
         val target = focus.value ?: return false
         if (inputBlockReason(entry) != null) return false
+        val boundGyroAction = router.preview(entry.identity, input.control, target.packageName, input.connection)
+            .asSequence().flatMap { it.actions.asSequence() }
+            .filterIsInstance<OutputAction.OpenMenu>()
+            .firstOrNull { it.gyroWheel }
+            ?.takeIf { action ->
+                config.activeProfile.menus.any { it.id == action.menuId && it.enabled && it.wheel }
+            }
+        if (!settings.gyro.enabled && !mappedStickMotion && boundGyroAction == null) return false
+        val legacyGyroBinding = keyCode == settings.gyro.wheelButtonCode &&
+            settings.gyro.hasEnabledWheelFor(keyCode, config.activeProfile.menus,
+                enabledOverride = settings.gyro.enabled || mappedStickMotion)
+        if (boundGyroAction == null && !legacyGyroBinding) return false
         // Q36 K mode should follow the wheel actually bound to this key. The
         // firmware motion mapping is independent from the optional generic gyro
         // settings, so an old or empty gyro wheelMenuId must not block it.
@@ -1635,15 +1656,12 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             // A scoped dial takes precedence over an older device-wide wheel binding.
             if (actions.any { action ->
                     action is OutputAction.Q36MotionDial || q36StickMotion && action is OutputAction.OpenMenu &&
+                        !action.gyroWheel &&
                         config.activeProfile.menus.any { it.id == action.menuId && it.enabled && it.wheel }
                 }) return false
         }
-        val validWheel = settings.gyro.hasEnabledWheelFor(
-            keyCode, config.activeProfile.menus,
-            enabledOverride = settings.gyro.enabled || mappedStickMotion,
-        )
-        val wheelMenuId = settings.gyro.wheelMenuId
-        if (!validWheel) {
+        val wheelMenuId = boundGyroAction?.menuId ?: settings.gyro.wheelMenuId
+        if (wheelMenuId.isBlank()) {
             gyroFailure(entry.identity, if (mappedStickMotion) "请在体感控制设置中选择当前方案已启用的工具轮"
                 else "请在陀螺仪设置中选择当前方案已启用的工具轮")
             return false
@@ -1656,7 +1674,11 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             } else .22f,
         )
         if (joyCon) stopMotionDial(entry)
-        val hold = GyroHold(entry.runtimeId, press, target, motion)
+        val hold = GyroHold(
+            entry.runtimeId, press, target, motion,
+            boundGyroAction?.wheelSelectionButtonCode?.takeIf { it != 0 }
+                ?: settings.gyro.wheelSelectionButtonCode,
+        )
         gyroHolds[entry.runtimeId] = hold
         gyroPresses.add(press)
         var starting = true
@@ -1943,6 +1965,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
 
     private fun endGyro(deviceId: Int, confirmWheel: Boolean, keepWheelOpen: Boolean = false) {
         val hold = gyroHolds.remove(deviceId) ?: return
+        gyroSelectionPresses.removeAll { it.connection == hold.press.connection }
         gyroReaders.remove(deviceId)?.close()
         hold.motionDispatcher?.close()
         hold.motionDispatcher = null
@@ -1953,6 +1976,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
 
     private fun stopGyroHolds() {
         gyroHolds.keys.toList().forEach { endGyro(it, confirmWheel = false) }
+        gyroSelectionPresses.clear()
     }
 
     private fun handleTourBox(
@@ -2053,6 +2077,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             } else unavailable(rule.action, target) ?: rule.extraActions.firstNotNullOfOrNull { unavailable(it, target) }
         }
         decision.replaced?.let {
+            stopReleasedMotionDials(listOf(it))
             activeGestures.remove(it)?.holdJob?.cancel()
             releasePhysical(listOf(it), cancel = true)
         }
@@ -2135,6 +2160,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             return true
         }
         val up = router.up(input, stamp)
+        stopReleasedMotionDials(up.released)
         if (up.released.isNotEmpty() && pockRef.routing.settings.enabled) {
             pockRef.routing.up(key, stamp)
             pockRef.updateHighlight()
@@ -2287,9 +2313,12 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         }
     }
 
+    private fun stopReleasedMotionDials(inputs: List<RuleRouter.Input>) {
+        if (inputs.isNotEmpty()) motionDials.filterValues { it.control in inputs }.keys.forEach(::stopMotionDial)
+    }
+
     private fun releasePhysical(inputs: List<RuleRouter.Input>, cancel: Boolean) {
         if (inputs.isEmpty()) return
-        motionDials.filterValues { it.control in inputs }.keys.forEach(::stopMotionDial)
         running.values.toList().filter { it.control in inputs }.forEach {
             if (cancel) it.job?.cancel() else it.released.complete(Unit)
         }
@@ -2358,6 +2387,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         telemetry: ActionTelemetry? = null,
     ): Execution? {
         if (action is OutputAction.Q36MotionDial) {
+            if (initiallyReleased || !router.isPressed(input)) return null
             val entry = hid.entries.value.singleOrNull {
                 HidDevices.connection(it.runtimeId) == input.connection
             } ?: return null
@@ -2536,10 +2566,23 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         keys: List<Int>,
         target: WindowTarget,
         owner: Long,
+        bridgeTap: Boolean = false,
+        trigger: JoyConTrigger? = null,
         valid: () -> Boolean = { true },
     ): Boolean = keyboardWrites.withLock {
         if (!valid()) return@withLock false
-        withKeys(keys, target, owner, valid = valid) { delay(18) }
+        if (!bridgeTap) return@withLock withKeys(keys, target, owner, valid = valid) { delay(18) }
+        if (!hasFocus(target)) return@withLock false
+        val remote = bridge.lease() ?: return@withLock false
+        withContext(Dispatchers.IO) {
+            if (!valid()) return@withContext false
+            runCatching {
+                remote.tap(
+                    owner, keys.toIntArray(), target.uid ?: -1,
+                    trigger?.probe, trigger?.edge?.slot ?: 0, trigger?.edge?.timestampNanos ?: 0L,
+                )
+            }.getOrDefault(false)
+        }
     }
 
     private suspend fun withKeys(
@@ -2760,6 +2803,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         protocolPresses.keys.removeAll { it.connection == connection }
         heldHid.keys.removeAll { it.connection == connection }
         gyroPresses.removeAll { it.connection == connection }
+        gyroSelectionPresses.removeAll { it.connection == connection }
         joystickPresses.keys.removeAll { it.connection == connection }
         if (inspectedKeys.entries.removeAll { it.key.connection == connection && it.value.first == hidSignal.value?.deviceId }) {
             hidSignal.value = null

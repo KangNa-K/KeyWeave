@@ -39,6 +39,7 @@ internal class InputProbe(
             }
         }
     }
+    val listenerToken: IBinder get() = listener.asBinder()
 
     fun start(scope: CoroutineScope, bridge: IKeyInjection?, lock: Mutex, onClose: () -> Unit) {
         detach = onClose

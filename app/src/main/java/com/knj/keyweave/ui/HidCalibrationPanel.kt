@@ -513,12 +513,13 @@ internal fun HidDialog(
                             }
                             HidPage.MOTION -> {
                                 MotionSettings(
-                                    gyro, isQ36K, draft.q36Motion, state.config.activeProfile.menus,
+                                    device, gyro, isQ36K, draft.q36Motion, state.config.activeProfile.menus,
                                     detecting = source == DiagnosticSource.GYRO,
                                     status = report.ifBlank { state.gyroStatus[device.id].orEmpty() },
                                     wide = wide, connected = connected, editing = editing,
                                     onDetect = { toggleSource(DiagnosticSource.GYRO) },
-                                    onCapture = { gyroCapture = true }, onChange = ::updateGyro,
+                                    onCapture = { gyroCapture = true },
+                                    onChange = ::updateGyro,
                                 )
                                 if (initiallyShowGyro && isQ36K && !direct) {
                                     Q36Takeover(draft.q36InputEnabled, editing) { draft = draft.copy(q36InputEnabled = it) }
@@ -614,7 +615,7 @@ private fun HidColumns(
 
 @Composable
 private fun MotionSettings(
-    gyro: GyroSettings, isQ36K: Boolean, firmware: Q36MotionSettings, menus: List<ActionMenu>,
+    device: DeviceIdentity, gyro: GyroSettings, isQ36K: Boolean, firmware: Q36MotionSettings, menus: List<ActionMenu>,
     detecting: Boolean, status: String, wide: Boolean, connected: Boolean, editing: Boolean,
     onDetect: () -> Unit, onCapture: () -> Unit, onChange: (GyroSettings) -> Unit,
 ) {
@@ -654,17 +655,25 @@ private fun MotionSettings(
             enabled = editing, valueRange = .02f..1f, steps = 18)
         HorizontalDivider()
         SectionTitle("握持方向")
-        SupportingText("选择常用握持方向。工具轮的上方始终对应屏幕上方，设置按设备保存。未校准时沿用设备图方向。")
-        Text("当前握持：${gyro.gripCalibration.label}", style = MaterialTheme.typography.labelLarge)
+        val isJoyCon = device.joyConLayout() != null
+        val grip = gyro.gripCalibration.withDeviceDefault(device)
+        val grips = if (isJoyCon) {
+            linkedMapOf(3 to "竖直", 0 to "顺时针横握", 1 to "倒置", 2 to "逆时针横握")
+        } else {
+            linkedMapOf(0 to "横向", 1 to "顺时针竖直", 2 to "倒置", 3 to "逆时针竖直")
+        }
+        val gripLabel = when {
+            !isJoyCon -> gyro.gripCalibration.label
+            !gyro.gripCalibration.calibrated -> "默认竖直"
+            else -> grips.getValue(grip.rotationQuarterTurns)
+        }
+        SupportingText(if (isJoyCon) "Joy-Con 默认按竖直握持识别倾斜方向。可按实际握持调整，设置按设备保存。"
+            else "选择常用握持方向。工具轮的上方始终对应屏幕上方，设置按设备保存。未校准时沿用设备图方向。")
+        Text("当前握持：$gripLabel", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(
-                0 to "横向",
-                1 to "顺时针竖直",
-                2 to "倒置",
-                3 to "逆时针竖直",
-            ).forEach { (rotation, label) ->
+            grips.forEach { (rotation, label) ->
                 FilterChip(
-                    selected = gyro.gripCalibration.rotationQuarterTurns == rotation,
+                    selected = grip.rotationQuarterTurns == rotation,
                     enabled = connected && editing,
                     onClick = {
                         onChange(gyro.copy(

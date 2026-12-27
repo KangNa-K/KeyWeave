@@ -13,7 +13,8 @@ private const val MAX_SLOT = 176
 fun Int.hidScan(): Int? = (this - SCAN_BASE).takeIf { it in 1..MAX_SCAN }
 fun Int.hidSlot(): Int? = (this - SLOT_BASE).takeIf { it in 1..MAX_SLOT }
 internal fun isGyroButtonKeyCode(keyCode: Int): Boolean =
-    keyCode == 0 || keyCode in 1..1024 || gamepadScanCode(keyCode) != null
+    keyCode == 0 || keyCode in 1..1024 || keyCode.hidScan() != null || keyCode.hidSlot()?.let { it <= 128 } == true ||
+        gamepadScanCode(keyCode) != null
 // Stable input IDs for Linux REL_HWHEEL, REL_DIAL and REL_WHEEL, two directions per axis.
 private const val AXIS_BASE = 0x5000
 internal fun Int.hidAxis(): Int? = if (this in AXIS_BASE..AXIS_BASE + 5) (this - AXIS_BASE) / 2 + 6 else null
@@ -198,6 +199,7 @@ data class Q36MotionSettings(
 data class GyroSettings(
     val enabled: Boolean = false,
     val wheelButtonCode: Int = 0,
+    val wheelSelectionButtonCode: Int = 0,
     // Retained under the old JSON name so backups made by earlier versions still load.
     // Canvas motion is no longer exposed or dispatched by KeyWeave.
     @SerialName("canvasButtonCode") val legacyCanvasButtonCode: Int = 0,
@@ -211,6 +213,8 @@ data class GyroSettings(
 ) {
     fun validate() {
         require(isGyroButtonKeyCode(wheelButtonCode)) { "陀螺仪模式按键无效" }
+        require(isGyroButtonKeyCode(wheelSelectionButtonCode)) { "工具轮选择按键无效" }
+        require(wheelSelectionButtonCode == 0 || wheelSelectionButtonCode != wheelButtonCode) { "工具轮选择键不能与按住键相同" }
         require(deadZoneRadiansPerSecond in .02f..1f && sensitivity in .25f..3f) { "陀螺仪灵敏度设置无效" }
         gripCalibration.validate()
     }
@@ -235,6 +239,11 @@ data class GyroGripCalibration(
             else -> "横向"
         }
 }
+
+internal fun GyroGripCalibration.withDeviceDefault(device: DeviceIdentity): GyroGripCalibration =
+    if (calibrated || device.joyConLayout() == null) this
+    // Upright Joy-Con tilt maps (roll, pitch) to (pitch, -roll) in screen coordinates.
+    else copy(calibrated = true, rotationQuarterTurns = 3)
 
 @Serializable
 data class GyroCanvasShortcuts(

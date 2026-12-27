@@ -144,14 +144,27 @@ class KeyInjectionService : IKeyInjection.Stub() {
 
     @Synchronized
     override fun press(owner: Long, keyCodes: IntArray, targetUid: Int): Boolean {
-        if (client == null || keyCodes.size !in 1..8 ||
-            keyCodes.any { it !in 1..1024 } || keyCodes.distinct().size != keyCodes.size ||
-            (Build.VERSION.SDK_INT >= 34 && targetUid < 0)) return false
+        if (!canInjectKeys(keyCodes, targetUid)) return false
         return keys.press(owner, keyCodes, targetUid)
     }
 
     @Synchronized
     override fun release(owner: Long, sendKeyUps: Boolean): Boolean = keys.release(owner, sendKeyUps)
+
+    @Synchronized
+    override fun tap(
+        owner: Long, keyCodes: IntArray, targetUid: Int,
+        triggerProbe: IBinder?, triggerSlot: Int, triggerAtNanos: Long,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < 34 || !canInjectKeys(keyCodes, targetUid)) return false
+        if (triggerProbe != null && wheels[triggerProbe]?.isJoyConHeld(triggerSlot, triggerAtNanos) != true) return false
+        return keys.tap(owner, keyCodes, targetUid) { SystemClock.sleep(18) }
+    }
+
+    private fun canInjectKeys(keyCodes: IntArray, targetUid: Int): Boolean =
+        client != null && keyCodes.size in 1..8 &&
+            keyCodes.all { it in 1..1024 } && keyCodes.distinct().size == keyCodes.size &&
+            (Build.VERSION.SDK_INT < 34 || targetUid >= 0)
 
     @Synchronized
     override fun repeat(owner: Long, repeatCount: Int, flags: Int): Boolean =
