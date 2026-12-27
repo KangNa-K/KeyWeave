@@ -4,5 +4,5 @@
   "sha256": "d10fcd8b28ddd34c95ee58430fe3c54ee554c80ba549759a0df80d7b5875cc85",
   "size": 2500655,
   "notes": "# KeyWeave 1.9.10\n\n- 修复 Joy-Con 体感方向换算。Joy-Con 默认竖直握持时，左右和上下方向与映射方向保持一致。\n- 优化体感触发状态回收。摇杆回中或输入松开后立即停止继续动作，避免笔刷大小等动作松开后仍然连发。\n- 改进 Root HID 桥接和 Joy-Con SL/SR 识别，支持 HID 扫描码与物理 slot 1–128，并在诊断中显示采集状态。\n- 补充 Joy-Con 体感、摇杆方向、按键码和输入桥接回归测试。\n\n## Complete corresponding source\n\nKeyWeave 1.9.10 corresponding source, licensed under GPL-3.0-or-later: https://github.com/KangNa-K/KeyWeave/tree/source-v1.9.10\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave/releases/assets/954445281"
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/954445281"
 }
