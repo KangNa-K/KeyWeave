@@ -75,10 +75,16 @@ class UsageHeatDeviceCompatibilityTest {
     private fun withWorkbench(device: DeviceIdentity, config: MappingConfig, counts: List<Pair<InputControl, Long>>, check: () -> Unit) {
         val backend = CalibrationHost(device)
         val profile = Profile("heat", "默认", devices = listOf(device))
-        val state = UiState(config.copy(profiles = listOf(profile)), listOf(UiDevice(device)), devicesLoaded = true)
+        val state = UiState(
+            config.copy(
+                profiles = listOf(profile),
+                appearance = config.appearance.copy(usageLabelMode = UsageLabelMode.COUNT),
+            ),
+            listOf(UiDevice(device)), devicesLoaded = true,
+        )
         backend.state.value = state
         backend.usageRows = counts.map { (control, count) ->
-            UsageAggregate("2026-12-19", device.id, device.name, usageControlId(device.id, control),
+            UsageAggregate(java.time.LocalDate.now().toString(), device.id, device.name, usageControlId(device.id, control),
                 "旧名称", "按下", "画笔", null, profile.id, null, count, 0)
         }
         val scope = MainScope()
@@ -89,7 +95,7 @@ class UsageHeatDeviceCompatibilityTest {
         }
         try {
             compose.setContent {
-                KeyWeaveManagementTheme {
+                KeyWeaveManagementTheme(state.config.appearance) {
                     UsageHeatWorkbench(host, state, profile, listOf(device), device.id, null)
                 }
             }

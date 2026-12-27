@@ -50,7 +50,7 @@ class SharedPlanTest {
 
     private fun reload(value: MappingConfig) = ConfigStore.decode(ConfigStore.encode(value))
 
-    @Test fun motionDialRoundTripsAndOnlyBindsToQ36KMode() {
+    @Test fun motionDialRoundTripsAndBindsToQ36KModeAndJoyCon() {
         val q36 = keyboard.copy(name = "Q36 Pro for KM Keyboard")
         val dial = OutputAction.Q36MotionDial(listOf(69), listOf(70), Q36MotionAxis.VERTICAL)
         val origin = profile.copy(devices = listOf(q36), rules = listOf(local.copy(action = dial)),
@@ -62,6 +62,10 @@ class SharedPlanTest {
         assertFalse(plan.accepts(0, keyboard))
         assertFalse(preset.accepts(keyboard))
         assertFalse(planFromPreset.accepts(0, keyboard))
+        val joyCon = keyboard.copy(name = "Nintendo Switch Left Joy-Con")
+        assertTrue(plan.accepts(0, joyCon))
+        assertTrue(preset.accepts(joyCon))
+        assertEquals(dial, reload(plan.importInto(MappingConfig(), listOf(joyCon), "导入")).activeProfile.rules.single().action)
         assertTrue(plan.accepts(0, q36))
         assertTrue(preset.accepts(q36))
         assertEquals(dial, plan.importInto(MappingConfig(), listOf(q36), "导入").activeProfile.rules.single().action)

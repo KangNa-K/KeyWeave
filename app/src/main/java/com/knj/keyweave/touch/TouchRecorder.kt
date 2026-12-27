@@ -10,6 +10,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import androidx.annotation.MainThread
+import com.knj.keyweave.MapperApplication
+import com.knj.keyweave.model.AppearanceSettings
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchStep
 import com.knj.keyweave.model.TouchVariant
@@ -101,6 +103,7 @@ class TouchRecorder(
         val session = active ?: return
         if (!verifyTarget(session)) return
         session.overlay?.let {
+            it.applyAppearance(currentAppearance())
             if (it.isLaidOut && !it.matchesBounds()) finish(session, Result.Failed(Failure.OVERLAY_UNAVAILABLE))
         }
     }
@@ -282,8 +285,13 @@ class TouchRecorder(
             else -> ""
         }
         val status = "${layoutName(session.target.layout)}  ·  第 ${index + 1} 步  ·  ${session.notice ?: stepText}"
+        overlay.applyAppearance(currentAppearance())
         overlay.render(status, previews, index, session.capturing, !session.toolbarHidden, actions)
     }
+
+    private fun currentAppearance(): AppearanceSettings = runCatching {
+        (service.application as? MapperApplication)?.configStore?.config?.value?.appearance
+    }.getOrNull() ?: AppearanceSettings()
 
     private fun startTrial(session: Session) {
         if (!removeOverlay(session)) {

@@ -48,12 +48,15 @@ import com.knj.keyweave.model.MenuEntry
 import com.knj.keyweave.model.OutputAction
 import com.knj.keyweave.runtime.WindowTarget
 import com.knj.keyweave.runtime.WheelSelection
-import com.knj.keyweave.ui.KeyWeaveManagementTheme
+import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.ui.ConfiguredManagementTheme
+import kotlinx.coroutines.flow.StateFlow
 import com.knj.keyweave.ui.MenuFace
 import kotlin.math.roundToInt
 
 internal class MenuOverlay(
     service: AccessibilityService,
+    private val config: StateFlow<MappingConfig>,
     profileId: String,
     private val menu: ActionMenu,
     target: WindowTarget,
@@ -90,7 +93,7 @@ internal class MenuOverlay(
         view.setViewTreeLifecycleOwner(this)
         view.setViewTreeSavedStateRegistryOwner(this)
         lifecycle.currentState = Lifecycle.State.RESUMED
-        view.setContent { KeyWeaveManagementTheme { Content() } }
+        view.setContent { ConfiguredManagementTheme(config) { Content() } }
         val params = WindowManager.LayoutParams(
             bounds.width(), bounds.height(), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,

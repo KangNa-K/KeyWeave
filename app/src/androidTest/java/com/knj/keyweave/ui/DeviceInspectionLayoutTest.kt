@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
@@ -161,6 +162,64 @@ internal class DeviceInspectionLayoutTest(
 
 internal class DeviceConnectionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun joyConDiagramTracksConnectedSidesAndRespectsManualSelection() {
+        val left = DeviceIdentity("joycon-left", "Joy-Con (L)", Transport.HID, 0x057E, 0x2006)
+        val right = DeviceIdentity("joycon-right", "Joy-Con (R)", Transport.HID, 0x057E, 0x2007)
+        val profile = Profile("default", "默认方案", devices = listOf(left, right))
+        val state = mutableStateOf(UiState(
+            config = MappingConfig(profiles = listOf(profile)),
+            devices = listOf(UiDevice(left)),
+            devicesLoaded = true,
+            accessibility = AccessibilityStatus.CONNECTED,
+            keyboardReady = true,
+        ))
+        var floating: DeviceDiagram? = null
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(1000.dp, 800.dp))) {
+                KeyWeaveManagementTheme {
+                    DevicesPage(
+                        capturing = false,
+                        captureDeviceId = null,
+                        state = state.value,
+                        profile = profile,
+                        tourBoxModel = TourBoxDiagramModel.ELITE,
+                        onTourBoxModelPicker = {},
+                        ready = true,
+                        onAccess = {},
+                        onDeviceAction = { _, _ -> },
+                        onLearn = { _, _ -> },
+                        onHidDiagram = { device, diagram ->
+                            state.value = state.value.copy(config = state.value.config.withHidDiagram(device, diagram))
+                        },
+                        onToggleDeviceDiagram = { diagram, _ -> floating = diagram },
+                        quickStart = {},
+                        onConfigureTourBox = {},
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithContentDescription("左 Joy-Con 设备图").assertIsDisplayed()
+        compose.onNodeWithText("设备图 · 自动识别").performClick()
+        compose.onNodeWithText("左右 Joy-Con").performClick()
+        compose.onNodeWithContentDescription("左右 Joy-Con 设备图").assertIsDisplayed()
+        compose.onNodeWithContentDescription("显示悬浮设备图").performClick()
+        compose.runOnIdle {
+            assertEquals(DeviceDiagram.JoyCon.Pair, floating)
+            state.value = state.value.copy(devices = listOf(UiDevice(right)))
+        }
+        compose.onNodeWithContentDescription("右 Joy-Con 设备图").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Home").performTouchInput { click() }
+        compose.onNodeWithText("Home 主页 · K16").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(devices = listOf(UiDevice(left), UiDevice(right))) }
+        compose.onNodeWithContentDescription("左右 Joy-Con 设备图").assertIsDisplayed()
+        compose.onNodeWithText("设备图 · 左右 Joy-Con").performClick()
+        compose.onNodeWithText("自动识别").performClick()
+        compose.onNodeWithContentDescription("左 Joy-Con 设备图").assertIsDisplayed()
+        compose.onNodeWithContentDescription("截图").performTouchInput { click() }
+        compose.onNodeWithText("截图 · K26").assertIsDisplayed()
+    }
 
     @Test fun wideDeviceListRequiresConfirmationAndProbeShowsOnlyExpectedAction() = checkDeviceSelection(1100)
 

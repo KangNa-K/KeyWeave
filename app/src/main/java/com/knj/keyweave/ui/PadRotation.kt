@@ -59,7 +59,7 @@ internal enum class PadRotation {
 }
 
 internal fun DeviceDiagram.Pad.displayKey(slot: Int, rotation: PadRotation) =
-    keys[rotation.displaySlot(slot) - 1]
+    keysBySlot.getValue(rotation.displaySlot(slot))
 
 private fun Context.diagramPreferences() = getSharedPreferences("device_diagrams", Context.MODE_PRIVATE)
 

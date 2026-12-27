@@ -44,7 +44,8 @@ class KeyboardBridgeLifecycleTest {
                     probe to job
                 }
 
-                KeyboardBridge::class.java.getDeclaredMethod("clear").apply { isAccessible = true }.invoke(bridge)
+                KeyboardBridge::class.java.getDeclaredMethod("clear", Boolean::class.javaPrimitiveType)
+                    .apply { isAccessible = true }.invoke(bridge, false)
 
                 assertTrue(readers.all { (probe, job) -> probe.closed && job.isCancelled })
                 assertTrue(gyros.isEmpty())

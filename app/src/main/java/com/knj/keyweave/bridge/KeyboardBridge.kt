@@ -111,7 +111,6 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
             return
         }
         if (connection != null && boundTo == shizukuBinder && !retry) return
-        if (state.value == State.FAILED && boundTo == shizukuBinder && !retry) return
         clear()
         boundTo = shizukuBinder
         val candidate = object : ServiceConnection {
@@ -128,15 +127,14 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
                         if (ready) {
                             remote = bridge
                             mutableState.value = State.READY
-                        } else fail()
+                        } else fail(retryOnce = !retry)
                     }
                 }
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
                 if (connection === this) {
-                    fail()
-                    handler.postDelayed({ refresh(retry = true) }, 700)
+                    fail(retryOnce = remote != null || !retry)
                 }
             }
         }
@@ -147,11 +145,11 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
             if (connection !== candidate) return@launch
             bindingStarted = true
             if (runCatching { Shizuku.bindUserService(args, candidate) }.isFailure) {
-                fail()
+                fail(retryOnce = !retry)
                 return@launch
             }
             delay(7_000)
-            if (connection === candidate && remote == null) fail()
+            if (connection === candidate && remote == null) fail(retryOnce = !retry)
         }
     }
 
@@ -169,14 +167,22 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
         !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
-    private fun fail() {
-        val failedBinder = boundTo
-        clear()
-        boundTo = failedBinder
+    private fun fail(retryOnce: Boolean) {
+        // A timed-out start leaves a pending service record in Shizuku. Reusing
+        // that record never starts another process, even after the provider recovers.
+        clear(removeFailedService = remote == null)
         mutableState.value = State.FAILED
+        // After an in-place update Shizuku can deliver its binder before its
+        // provider is ready to start the user service. Allow one delayed retry.
+        if (retryOnce) {
+            timeout = scope.launch {
+                delay(1_500)
+                if (state.value == State.FAILED) refresh(retry = true)
+            }
+        }
     }
 
-    private fun clear() {
+    private fun clear(removeFailedService: Boolean = false) {
         probe?.disconnect()
         gyros.toList().forEach { it.disconnect() }
         sticks.toList().forEach { it.disconnect() }
@@ -194,13 +200,13 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
             teardown = scope.launch(Dispatchers.IO) {
                 lastTeardown?.join()
                 runCatching { old?.releaseAll() }
-                runCatching { Shizuku.unbindUserService(args, previous, false) }
+                runCatching { Shizuku.unbindUserService(args, previous, removeFailedService) }
             }
         }
     }
 
     private companion object {
         const val PERMISSION_REQUEST = 5101
-        const val BRIDGE_REVISION = 9
+        const val BRIDGE_REVISION = 14
     }
 }

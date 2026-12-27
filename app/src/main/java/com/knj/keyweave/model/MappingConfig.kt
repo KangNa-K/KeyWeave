@@ -24,6 +24,7 @@ data class MappingConfig(
     val customDeviceMotion: CustomDeviceMotion = CustomDeviceMotion(),
     val pockRefLink: PockRefLinkSettings = PockRefLinkSettings(enabled = true),
     val feedbackSettings: ActionFeedbackSettings = ActionFeedbackSettings(),
+    val appearance: AppearanceSettings = AppearanceSettings(),
 ) {
     val activeProfile: Profile get() = profiles.first { it.id == activeProfileId }
 
@@ -43,7 +44,17 @@ data class ActionFeedbackSettings(
 )
 
 @Serializable
-enum class HidDiagram { Q36_PRO, Q37_PRO }
+enum class HidDiagram(val label: String) {
+    Q36_PRO("Q36 Pro"),
+    Q37_PRO("Q37 Pro"),
+    JOY_CON_LEFT("左 Joy-Con"),
+    JOY_CON_RIGHT("右 Joy-Con"),
+    JOY_CON_PAIR("左右 Joy-Con"),
+    JOY_CON_2_LEFT("左 Joy-Con 2"),
+    JOY_CON_2_RIGHT("右 Joy-Con 2"),
+    JOY_CON_2_PAIR("左右 Joy-Con 2"),
+    W911("W911"),
+}
 
 @Serializable
 enum class PockRefMode { HOVER, RECENT, MANUAL }
@@ -185,13 +196,16 @@ enum class Q36MotionAxis(
     VERTICAL("上下", "向上倾斜", "向下倾斜"),
 }
 
+internal val DeviceIdentity.supportsMotionDial: Boolean
+    get() = isQ36ProKMode() || joyConLayout() != null
+
 internal fun DeviceIdentity.supportsQ36MotionDial(trigger: Trigger, sendMode: SendMode): Boolean {
     val key = trigger.control as? InputControl.Key ?: return false
     val prefix = trigger.prefix
     val validPrefix = trigger.tourBoxPrefix == null && (prefix == null ||
         (!prefix.isRotation && isPhysicalKeyCode(prefix.keyCode) && prefix.scanCode >= 0 &&
             prefix.keyCode != key.keyCode))
-    return isQ36ProKMode() && isPhysicalKeyCode(key.keyCode) && key.scanCode >= 0 && !key.isRotation &&
+    return supportsMotionDial && isPhysicalKeyCode(key.keyCode) && key.scanCode >= 0 && !key.isRotation &&
         validPrefix && trigger.gesture == TriggerGesture.PRESS && sendMode == SendMode.STANDARD
 }
 

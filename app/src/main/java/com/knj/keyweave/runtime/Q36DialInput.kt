@@ -4,7 +4,7 @@ import com.knj.keyweave.model.Q36MotionAxis
 import com.knj.keyweave.ui.PadRotation
 import kotlin.math.abs
 
-/** Interprets the dedicated Q36 motion axis for the duration of one button hold. */
+/** Interprets Q36 samples or integrated Joy-Con tilt for the duration of one button hold. */
 internal class Q36DialInput(
     deadZone: Float,
     sensitivity: Float,
@@ -24,6 +24,10 @@ internal class Q36DialInput(
         if (sample == null) return
         val (dx, dy) = sample
         val (horizontal, vertical) = Q36MotionInput.screenVector(rotation, dx, dy)
+        sampleTilt(horizontal, vertical)
+    }
+
+    fun sampleTilt(horizontal: Float, vertical: Float) {
         val primary = if (axis == Q36MotionAxis.HORIZONTAL) horizontal else vertical
         val secondary = if (axis == Q36MotionAxis.HORIZONTAL) vertical else horizontal
         val negative = if (axis == Q36MotionAxis.HORIZONTAL) Direction.LEFT else Direction.UP

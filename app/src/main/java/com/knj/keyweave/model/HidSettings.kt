@@ -12,6 +12,8 @@ private const val MAX_SLOT = 176
 
 fun Int.hidScan(): Int? = (this - SCAN_BASE).takeIf { it in 1..MAX_SCAN }
 fun Int.hidSlot(): Int? = (this - SLOT_BASE).takeIf { it in 1..MAX_SLOT }
+internal fun isGyroButtonKeyCode(keyCode: Int): Boolean =
+    keyCode == 0 || keyCode in 1..1024 || gamepadScanCode(keyCode) != null
 // Stable input IDs for Linux REL_HWHEEL, REL_DIAL and REL_WHEEL, two directions per axis.
 private const val AXIS_BASE = 0x5000
 internal fun Int.hidAxis(): Int? = if (this in AXIS_BASE..AXIS_BASE + 5) (this - AXIS_BASE) / 2 + 6 else null
@@ -35,7 +37,8 @@ private fun Int.axisLabel(): String? {
     }
 }
 
-fun Int.hidLabel(): String? = axisLabel() ?: hidScan()?.let { "扫描码 $it" } ?: hidSlot()?.let(::slotLabel)
+fun Int.hidLabel(): String? = axisLabel() ?: hidStickSlot()?.let(::stickLabel)
+    ?: hidScan()?.let { "扫描码 $it" } ?: hidSlot()?.let(::slotLabel)
 
 internal fun slotKey(slot: Int) = InputControl.Key(SLOT_BASE + slot)
 
@@ -77,7 +80,8 @@ data class HidSettings(
         val withoutScan = mutableSetOf<Int>()
         for ((slot, signal) in bindings) {
             require(slot in 1..MAX_SLOT && signal.scanCode in 0..MAX_SCAN &&
-                (signal.keyCode.hidAxis() != null && signal.scanCode == 0 || signal.keyCode in 1..1024 || signal.keyCode == 0 && signal.scanCode > 0 ||
+                ((signal.keyCode.hidAxis() != null || signal.keyCode.hidStickSlot() != null) && signal.scanCode == 0 ||
+                    signal.keyCode in 1..1024 || signal.keyCode == 0 && signal.scanCode > 0 ||
                     gamepadScanCode(signal.keyCode)?.let { it == signal.scanCode } == true)) { "无效的按键信号" }
             val unique = if (signal.scanCode == 0) {
                 withoutScan.add(signal.keyCode) && signal.keyCode !in codes
@@ -206,7 +210,7 @@ data class GyroSettings(
     val legacyCanvasShortcutsByPackage: Map<String, GyroCanvasShortcuts> = emptyMap(),
 ) {
     fun validate() {
-        require(wheelButtonCode in 0..1024) { "陀螺仪模式按键无效" }
+        require(isGyroButtonKeyCode(wheelButtonCode)) { "陀螺仪模式按键无效" }
         require(deadZoneRadiansPerSecond in .02f..1f && sensitivity in .25f..3f) { "陀螺仪灵敏度设置无效" }
         gripCalibration.validate()
     }
@@ -321,7 +325,7 @@ internal fun MappingConfig.calibratePadControl(
     slot: Int,
     signal: InputControl.Key,
 ): MappingConfig {
-    require(slot in 1..26) { "内置手柄按键位置无效" }
+    require(slot in 1..30) { "内置手柄按键位置无效" }
     val current = hidSettings[device.id] ?: HidSettings()
     val otherBindings = current.bindings.filterNot { it.slot == slot }
     val duplicate = otherBindings.firstOrNull { binding ->

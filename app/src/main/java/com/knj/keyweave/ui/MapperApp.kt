@@ -15,6 +15,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.ui.platform.testTag
 import com.knj.keyweave.model.UsageAggregate
+import com.knj.keyweave.model.InputUsageAggregate
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -133,8 +134,8 @@ fun MapperApp(
     host: UiHost,
     tourBoxLaunchRequest: Int = 1,
 ) {
-    KeyWeaveManagementTheme {
-        val state by host.state.collectAsState()
+    val state by host.state.collectAsState()
+    KeyWeaveManagementTheme(state.config.appearance) {
         val profile = state.config.profiles.firstOrNull { it.id == state.config.activeProfileId }
         val context = LocalContext.current.applicationContext
         var catalog by remember { mutableStateOf<List<PresetApp>>(emptyList()) }
@@ -583,7 +584,10 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                 discard()
                 selectedRule = row.rule.id
             }
-            row != null -> edit(MappingDraft.from(current.id, row.rule, menus = current.menus))
+            row != null -> edit(MappingDraft.from(
+                current.id, row.rule, menus = current.menus,
+                hidSettings = state.config.hidSettings[row.rule.deviceId],
+            ))
             else -> edit(MappingDraft(current.id, appScope, deviceId = learned.device.id,
                 learnedDevice = learned.device, control = learned.control, tourBoxPrefix = combination, gesture = gesture))
         }
@@ -708,7 +712,39 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                 rule.trigger.tourBoxPrefix?.knownControl())
             selectedOverviewId = if (device.transport == Transport.HID) device.padEntry(rule.trigger).id else null
             page = Page.MAPPINGS
-            edit(MappingDraft.from(profile.id, rule, menus = profile.menus), origin)
+            edit(MappingDraft.from(
+                profile.id, rule, menus = profile.menus,
+                hidSettings = state.config.hidSettings[rule.deviceId],
+            ), origin)
+        }
+    }
+
+    fun createStatisticMapping(record: InputUsageAggregate) {
+        val current = profile
+        val device = statisticsDevices.firstOrNull { it.id == record.deviceId }
+        if (current == null || current.id != record.profileId || device == null) {
+            error = "这条输入记录对应的设备或配置组已不在当前配置中。"
+            return
+        }
+        val planGroup = current.plansFor(device.id, record.packageName)
+        val sourcePlanIsActive = record.planId == planGroup.activeId ||
+            record.planId == null && planGroup.plans.size == 1
+        if (!sourcePlanIsActive) {
+            error = "这条输入记录来自其他方案，请切换到对应方案后再创建映射。"
+            return
+        }
+        navigate {
+            val origin = StatisticsOrigin(
+                page, selectedDeviceRecord, genericTourBox, appScope, selectedOverviewId, tourBoxControl, tourBoxPrefix,
+            )
+            usageHeatOpen = false
+            selectedDeviceRecord = encodeRecentDevice(device)
+            genericTourBox = false
+            appScope = record.packageName
+            selectTourBox(null)
+            selectedOverviewId = null
+            page = Page.MAPPINGS
+            edit(MappingDraft.forUnmappedInput(record), origin)
         }
     }
 
@@ -931,6 +967,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                         devices = statisticsDevices,
                                         apps = apps,
                                         onEditMapping = ::editStatistic,
+                                        onCreateMapping = ::createStatisticMapping,
                                         deviceId = heatDeviceId,
                                         packageName = appScope,
                                         tourBoxModel = tourBoxModel.takeIf {
@@ -1116,6 +1153,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                     apps = apps,
                                     devices = statisticsDevices,
                                     onEditMapping = ::editStatistic,
+                                    onCreateMapping = ::createStatisticMapping,
                                 ) else EmptyPanel("没有可用配置组", "请从左上角导航创建或选择配置组。")
                                 Page.CUSTOM_DEVICE -> {
                                     val editingTemplate = customEditorTemplate
@@ -1176,7 +1214,21 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                     val scopeName = appScope?.let { apps.appLabel(it, catalog) } ?: "全局"
                                     val selectRule: (RuleRow) -> Unit = { picked ->
                                         navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
-                                            if (picked.inherited) selectedRule = picked.rule.id else edit(MappingDraft.from(profile.id, picked.rule, menus = profile.menus))
+                                            if (picked.inherited) selectedRule = picked.rule.id else edit(MappingDraft.from(
+                                                profile.id, picked.rule, menus = profile.menus,
+                                                hidSettings = state.config.hidSettings[picked.rule.deviceId],
+                                            ))
+                                        }
+                                    }
+                                    val editorHeroKey = editing?.let { draft ->
+                                        val control = (draft.control as? InputControl.TourBox)?.knownControl()
+                                        control?.let {
+                                            tourBoxActionHeroKey(
+                                                control = it,
+                                                prefix = draft.tourBoxPrefix?.knownControl(),
+                                                gesture = draft.gesture,
+                                                ruleId = draft.original?.id,
+                                            )
                                         }
                                     }
                                     val editor: @Composable (Modifier) -> Unit = { modifier ->
@@ -1190,7 +1242,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                             val padLabel = if (pad != null && padKey != null) {
                                                 val slot = pad.padControls(settings).entries.firstOrNull { it.value.keyCode == padKey.keyCode }?.key
                                                 state.config.padDiagram(pad)?.let { diagram ->
-                                                    slot?.takeIf { it in 1..diagram.keys.size }?.let { diagram.displayKey(it, diagram.rotation()).title }
+                                                    slot?.takeIf { it in diagram.keysBySlot }?.let { diagram.displayKey(it, diagram.rotation()).title }
                                                 } ?: padKey.label()
                                             } else null
                                             val bindingEditor = fixedTourBoxBinding || padLabel != null
@@ -1224,9 +1276,20 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                     ))
                                                 }
                                             })
-                                            EditorPanel(
+                                            BindingHeroAnchorIf(
+                                                key = editorHeroKey,
+                                                endpoint = BindingHeroEndpoint.TARGET,
                                                 modifier = modifier,
+                                            ) {
+                                            EditorPanel(
+                                                modifier = Modifier.fillMaxSize(),
                                                 draft = editing,
+                                                motionCheck = {
+                                                    val connected = state.devices.singleOrNull {
+                                                        it.connected && it.identity.id == editing.deviceId
+                                                    }
+                                                    JoyConMotionCheck(host, connected?.identity, state.keyboardReady)
+                                                },
                                                 scopeName = listOfNotNull(
                                                     editing.packageName?.let { apps.appLabel(it, catalog) } ?: "全局",
                                                     plans?.active?.name,
@@ -1247,8 +1310,11 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                     val label = if (prefix) {
                                                         "在同一设备上按下前缀键。此映射生效时，前缀键会被占用。"
                                                     } else "按一下按钮或转动旋钮"
-                                                    run(label, listening = true, learningDevice = device.takeIf { prefix }) {
-                                                        val learned = host.learnInput(if (prefix) editing.deviceId else null)
+                                                    val bindCaptureToDevice = prefix ||
+                                                        statisticsOrigin != null && editing.original == null && editing.control == null
+                                                    val targetDeviceId = editing.deviceId.takeIf { bindCaptureToDevice }
+                                                    run(label, listening = true, learningDevice = device.takeIf { bindCaptureToDevice }) {
+                                                        val learned = host.learnInput(targetDeviceId)
                                                         if (prefix) {
                                                             check(learned.device.id == editing.deviceId) { "请在触发键所属的设备上录入前缀。" }
                                                             when (val key = learned.control) {
@@ -1324,11 +1390,15 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                     }
                                                 },
                                             )
+                                            }
                                         } else if (row?.inherited == true) {
                                             InheritedEditor(modifier, row.rule, scopeName, operation == null,
                                                 onBack = { selectedRule = null },
                                                 onOverride = { passthrough ->
-                                                    val override = MappingDraft.from(profile.id, row.rule, appScope, profile.menus)
+                                                    val override = MappingDraft.from(
+                                                        profile.id, row.rule, appScope, profile.menus,
+                                                        state.config.hidSettings[row.rule.deviceId],
+                                                    )
                                                     edit(override)
                                                     if (passthrough) revise(override.withMode(SendMode.STANDARD).copy(kind = ActionKind.PASS))
                                                 },
@@ -1367,6 +1437,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                         }
                                                     },
                                                     editorContent = if (showEditor) editor else null,
+                                                    editorHeroKey = editorHeroKey,
                                                     onEditorBack = { navigate(preserveStatisticsOrigin = true, action = ::finishEditor) },
                                                     ready = operation == null, canConfigure = tourBox != null,
                                                     connected = viewingConnectedTourBox, pressedControls = pressedTourBox,
@@ -1404,7 +1475,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                 customMotion = customTemplate?.effectiveMotion(state.config.customDeviceMotion) ?: state.config.customDeviceMotion,
                                                 usageHeatActive = usageHeatOpen,
                                                 onUsageHeat = { navigate { selectedRule = null; usageHeatOpen = true } },
-                                                readerStatus = state.microStatus[activeFilter] ?: when {
+                                                readerStatus = state.hidReaderStatus[activeFilter] ?: when {
                                                     !captureReady -> "请连接设备并开启无障碍"
                                                     state.config.paused -> "映射已暂停"
                                                     !state.keyboardReady -> "请连接 Shizuku"

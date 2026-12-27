@@ -18,6 +18,9 @@ import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
 import com.knj.keyweave.model.TriggerGesture
 import com.knj.keyweave.model.axisKey
+import com.knj.keyweave.model.slotKey
+import com.knj.keyweave.model.stickKey
+import com.knj.keyweave.runtime.RuleRouter
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +38,38 @@ class Q36MotionDialTest {
         rightKeys = listOf(KeyEvent.KEYCODE_EQUALS),
     )
     private val rule = Rule("dial", device.id, trigger, "example.paint", action)
+
+    @Test
+    fun joyConButtonsAndStickDirectionsRoundTripAndRouteOnPressAndRelease() {
+        val left = DeviceIdentity("left", "Nintendo Switch Left Joy-Con", Transport.HID, 0x057e, 0x2006)
+        val right = DeviceIdentity("right", "Nintendo Switch Right Joy-Con", Transport.HID, 0x057e, 0x2007)
+        val pair = DeviceIdentity("pair", "Joy-Con 2 (L/R)", Transport.HID)
+        val inputs = mapOf(
+            left to listOf(slotKey(4), InputControl.Key(0x2000 + 547, 547), InputControl.Key(106, 317)) +
+                (17..20).map(::stickKey),
+            right to listOf(InputControl.Key(107, 318), slotKey(25)) + (21..24).map(::stickKey),
+            pair to listOf(stickKey(20), stickKey(22)),
+        )
+        for ((pad, controls) in inputs) {
+            var saved = config(pad)
+            for ((index, key) in controls.withIndex()) {
+                val draft = MappingDraft("default", null, id = "dial-$index", deviceId = pad.id, control = key,
+                    kind = ActionKind.Q36_MOTION_DIAL, leftKeys = action.leftKeys, rightKeys = action.rightKeys,
+                    axis = Q36MotionAxis.entries[index % 2])
+                assertTrue(draft.canUseQ36MotionDial(pad))
+                assertNull(draft.issue(saved))
+                saved = ConfigStore.decode(ConfigStore.encode(draft.saveTo(saved)))
+                val rule = saved.activeProfile.rules.single { it.id == draft.id }
+                assertEquals(draft.action(), MappingDraft.from("default", rule).action())
+                val router = RuleRouter().apply { updateProfile(saved.activeProfile) }
+                val input = RuleRouter.Input("hid:170", key)
+                val down = router.down(input, 1L, false, pad.id, "example.paint", null, false) { null }
+                assertEquals(rule, down.match.rule)
+                assertTrue(down.match.consumed)
+                assertEquals(listOf(input.normalized()), router.up(input, 1L).released)
+            }
+        }
+    }
 
     @Test
     fun independentChordsRoundTripThroughDraftAndConfigBackup() {

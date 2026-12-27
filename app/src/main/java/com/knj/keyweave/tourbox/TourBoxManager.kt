@@ -90,6 +90,16 @@ class TourBoxManager(
 
     fun onHapticsChanged() = command { ble.applyHaptics() }
 
+    fun startLearning(deviceId: String?) = command {
+        val device = mutableStatus.value.device ?: return@command
+        if (device.transport == Transport.TOURBOX_BLE &&
+            (deviceId == null || deviceId == device.id || deviceId == TourBoxDeviceIdentity.BLE_ID)) {
+            ble.startLearning()
+        }
+    }
+
+    fun finishLearning(result: String) = command { ble.finishLearning(result) }
+
     /** Forget edges that may have been left behind when a transport lost its release event. */
     fun resetPressedControls() = command {
         mutablePressedControls.value = emptySet()

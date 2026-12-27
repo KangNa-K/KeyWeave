@@ -35,6 +35,7 @@ import com.knj.keyweave.model.TouchVariant
 import com.knj.keyweave.model.Q36MotionSettings
 import com.knj.keyweave.model.UsageAggregate
 import com.knj.keyweave.model.UsageFilter
+import com.knj.keyweave.presets.PresetRepository
 import com.knj.keyweave.protocol.readQ36Motion
 import com.knj.keyweave.protocol.writeQ36Motion
 import com.knj.keyweave.runtime.MapperAccessibilityService
@@ -58,8 +59,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
+
+private fun String.toReadableApplicationName(): String =
+    split('.')
+        .dropWhile { it in setOf("com", "org", "net", "cn", "jp", "co") }
+        .joinToString(" ")
+        .split('-', '_', ' ')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { part -> part.replaceFirstChar { character -> character.uppercaseChar() } }
+        .ifBlank { this }
 
 class MainActivity : ComponentActivity(), UiHost {
     override val updates by lazy { com.knj.keyweave.update.AppUpdateController(this, lifecycleScope) }
@@ -136,6 +148,9 @@ class MainActivity : ComponentActivity(), UiHost {
         mapper.ensureTourBoxForeground()
     }
 
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean =
+        runtime.handleJoystick(event) || super.dispatchGenericMotionEvent(event)
+
     override fun onPause() {
         updates.onBackground()
         runtime.inspectingHid = false
@@ -197,7 +212,7 @@ class MainActivity : ComponentActivity(), UiHost {
             }.combine(runtime.usbButtonStatus) { state, status -> state.copy(usbButtonStatus = status) }
                 .combine(runtime.visibleDiagramKey) { state, key -> state.copy(visibleDiagramKey = key) }
                 .combine(runtime.visibleDiagramDeviceId) { state, deviceId -> state.copy(visibleDiagramDeviceId = deviceId) }
-                .combine(runtime.microStatus) { state, status -> state.copy(microStatus = status) }
+                .combine(runtime.hidReaderStatus) { state, status -> state.copy(hidReaderStatus = status) }
                 .combine(runtime.gyroStatus) { state, status -> state.copy(gyroStatus = status) }
                 .combine(runtime.hidSignal) { state, signal -> state.copy(hidSignal = signal) }
                 .combine(runtime.recentHidPress) { state, signal -> state.copy(recentHidPress = signal) }
@@ -223,6 +238,7 @@ class MainActivity : ComponentActivity(), UiHost {
         check(runtime.hid.entries.value.singleOrNull { it.identity == device } != null) { "请仅连接一台相同标识的设备" }
         return when (source) {
             "gyro" -> runtime.observeGyro(device, update)
+            "gyroCheck" -> runtime.observeGyro(device, update, checkOnly = true)
             "kernel" -> runtime.bridge.startInputProbe(device, update)
             "buttons" -> probeUsb(this, device, update, onButton = { slot, down ->
                 update("K$slot · ${if (down) "按下" else "松开"}")
@@ -266,11 +282,28 @@ class MainActivity : ComponentActivity(), UiHost {
     override suspend fun learnInput(deviceId: String?) = runtime.learn(deviceId)
 
     override suspend fun listApps(): List<UiApp> = withContext(Dispatchers.IO) {
+        val presetLabels = runCatching {
+            PresetRepository.load(this@MainActivity)
+                .flatMap { app -> app.packages.map { packageName -> packageName to app.name } }
+                .toMap()
+        }.getOrDefault(emptyMap())
         @Suppress("DEPRECATION")
         packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            .map { UiApp(it.activityInfo.packageName, it.loadLabel(packageManager).toString()) }
+            .map { resolveUiApp(it, presetLabels) }
             .filterNot { it.packageName == packageName }
             .distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
+    }
+
+    private fun resolveUiApp(
+        info: android.content.pm.ResolveInfo,
+        presetLabels: Map<String, String>,
+    ): UiApp {
+        val packageName = info.activityInfo.packageName
+        val systemLabel = info.loadLabel(packageManager).toString().trim()
+        val label = systemLabel.takeUnless { it.isBlank() || it == packageName }
+            ?: presetLabels[packageName]
+            ?: packageName.toReadableApplicationName()
+        return UiApp(packageName, label)
     }
 
     override suspend fun deviceAction(action: UiDeviceAction, candidate: String?) {
@@ -417,10 +450,14 @@ class MainActivity : ComponentActivity(), UiHost {
 
     override suspend fun clearUsageStats() {
         mapper.usageStatsStore.clear()
+        mapper.inputUsageStatsStore.clear()
     }
 
     override suspend fun queryUsageStats(filter: UsageFilter): List<UsageAggregate> =
         mapper.usageStatsStore.query(filter)
+
+    override suspend fun queryInputUsageStats(filter: UsageFilter): List<com.knj.keyweave.model.InputUsageAggregate> =
+        mapper.inputUsageStatsStore.query(filter)
 
     override suspend fun exportUsageStats() {
         check(usageExportResult == null) { "文件选择器已打开" }
@@ -432,7 +469,14 @@ class MainActivity : ComponentActivity(), UiHost {
         } finally {
             usageExportResult = null
         } ?: return
-        val contents = mapper.usageStatsStore.export()
+        val mapped = Json.parseToJsonElement(mapper.usageStatsStore.export()).jsonObject
+        val inputs = Json.parseToJsonElement(mapper.inputUsageStatsStore.export()).jsonObject
+        val contents = buildJsonObject {
+            put("format", JsonPrimitive("KEYWEAVE_USAGE"))
+            put("version", JsonPrimitive(2))
+            put("aggregates", mapped.getValue("aggregates"))
+            put("inputAggregates", inputs.getValue("inputAggregates"))
+        }.toString()
         withContext(Dispatchers.IO) {
             val stream = requireNotNull(contentResolver.openOutputStream(uri, "wt")) { "无法写入选择的文件" }
             stream.use { it.write(contents.encodeToByteArray()) }

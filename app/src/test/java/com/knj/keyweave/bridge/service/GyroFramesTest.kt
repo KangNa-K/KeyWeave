@@ -27,6 +27,26 @@ class GyroFramesTest {
         }
     }
 
+    @Test fun symbolicRotationalAxesRequireTheSameSensorPropertyAndPositiveUnits() {
+        val named = capabilities.replace("0000  : value", "ABS_X  : value")
+            .replace("0003  : value 0", "ABS_RX : value -5")
+            .replace("0004  : value 0", "ABS_RY: value 8")
+            .replace("0005  : value", "ABS_RZ  : value")
+        val reader = (named + "\n0003 0004 00000001").reader().buffered()
+        assertEquals(listOf(GyroAxisInfo(-5, 14247), GyroAxisInfo(8, 2048), GyroAxisInfo(0, 512)), readGyroAxes(reader))
+        assertEquals("0003 0004 00000001", reader.readLine())
+
+        val x = named.lineSequence().single { "ABS_RX" in it }
+        for (invalid in listOf(
+            named.replace("INPUT_PROP_ACCELEROMETER", "INPUT_PROP_POINTER"),
+            named.replace("ABS (0003):", "REL (0002):"),
+            named.replace("resolution 2048", "resolution 0"),
+            named.replace(", resolution 512", ""),
+            named.replace("ABS_RZ", "ABS_Z"),
+            named.replace(x, x + "\n" + x.replace("ABS_RX", "0003")),
+        )) assertNull(invalid, readGyroAxes(invalid.reader().buffered()))
+    }
+
     @Test fun rejectsMissingInvalidOrNonSensorResolutionMetadata() {
         val x = capabilities.lineSequence().single { it.contains("0003  : value") }
         for (invalid in listOf(

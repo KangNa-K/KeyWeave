@@ -3,6 +3,7 @@
 package com.knj.keyweave.ui
 
 import android.os.Build
+import androidx.lifecycle.compose.LifecycleResumeEffect
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -98,6 +99,9 @@ import com.knj.keyweave.model.SystemActionGroup
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
 import com.knj.keyweave.model.TriggerGesture
+import com.knj.keyweave.model.hidSlot
+import com.knj.keyweave.model.isGyroButtonKeyCode
+import com.knj.keyweave.model.joyConLayout
 
 @Composable
 internal fun EditorPanel(
@@ -124,6 +128,7 @@ internal fun EditorPanel(
     onTestTouch: (TouchVariant) -> Unit,
     onSave: () -> Unit,
     onDelete: (() -> Unit)?,
+    motionCheck: @Composable () -> Unit = {},
 ) {
     val issue = draft.issue(LocalPresetConfig.current)
     val binding = fixedTourBoxModel != null || padLabel != null
@@ -171,9 +176,12 @@ internal fun EditorPanel(
                     key(draft.id, draft.outputIndex, draft.sendMode, draft.otherOutputs.size) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!binding) SectionTitle("执行动作")
+                            if ((draft.kind == ActionKind.Q36_MOTION_DIAL || draft.kind == ActionKind.GYRO_WHEEL) &&
+                                device?.joyConLayout() != null
+                            ) motionCheck()
                             when (draft.kind) {
-                                ActionKind.MENU, ActionKind.WHEEL -> {
-                                    val choices = LocalMenus.current.filter { it.wheel == (draft.kind == ActionKind.WHEEL) }
+                                ActionKind.MENU, ActionKind.WHEEL, ActionKind.GYRO_WHEEL -> {
+                                    val choices = LocalMenus.current.filter { it.wheel == (draft.kind != ActionKind.MENU) }
                                     if (choices.isEmpty()) SupportingText("请先在工作台的「自定义菜单」中新建${draft.kind.label}。")
                                     RuleEditorActions {
                                         choices.forEach { menu ->
@@ -207,7 +215,9 @@ internal fun EditorPanel(
                         gesturesInUse.any { it != TriggerGesture.PRESS }) {
                         SupportingText("已启用多手势识别，普通动作需要等待手势判定。")
                     }
-                    if (draft.kind != ActionKind.Q36_MOTION_DIAL && draft.kind != ActionKind.PASS) {
+                    if (draft.kind != ActionKind.Q36_MOTION_DIAL && draft.kind != ActionKind.GYRO_WHEEL &&
+                        draft.kind != ActionKind.PASS
+                    ) {
                         AdvancedSettings(
                             draft = draft,
                             ready = ready,
@@ -284,7 +294,8 @@ private fun SendModeEditor(draft: MappingDraft, ready: Boolean, showModes: Boole
                 val summary = when (output.kind) {
                     ActionKind.KEYS -> output.source?.name ?: output.keys.takeIf { it.isNotEmpty() }?.shortcutLabel()
                     ActionKind.SYSTEM -> output.system.label()
-                    ActionKind.MENU, ActionKind.WHEEL -> LocalMenus.current.find { it.id == output.menuId }?.name
+                    ActionKind.MENU, ActionKind.WHEEL, ActionKind.GYRO_WHEEL ->
+                        LocalMenus.current.find { it.id == output.menuId }?.name
                     ActionKind.MACRO -> "键盘宏 · ${output.macro.size} 步"
                     ActionKind.TOUCH -> "触屏 · ${output.variants.size} 种布局"
                     ActionKind.PASS, ActionKind.Q36_MOTION_DIAL -> output.kind.label
@@ -379,7 +390,13 @@ private fun BindingEditorHeader(
                 Text(if (draft.original == null) "新增绑定" else "编辑绑定",
                     Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             }
-            RuleEditorActionMenu(draft.kind, ready, draft.canPass, binding = true, canUseQ36MotionDial = canUseQ36MotionDial) { kind ->
+            RuleEditorActionMenu(
+                draft.kind, ready, draft.canPass, binding = true,
+                canUseQ36MotionDial = canUseQ36MotionDial,
+                canUseGyroWheel = (draft.control as? InputControl.Key)?.keyCode?.let { keyCode ->
+                    keyCode != 0 && (isGyroButtonKeyCode(keyCode) || keyCode.hidSlot()?.let { it <= 128 } == true)
+                } == true,
+            ) { kind ->
                 onChange(draft.copy(kind = kind, menuId = draft.menuId.takeIf { kind == draft.kind }))
             }
         }
@@ -618,14 +635,21 @@ private fun TriggerLearningActions(
 }
 
 @Composable
-private fun RuleEditorActionMenu(selected: ActionKind, ready: Boolean, canPass: Boolean, binding: Boolean = false,
-                                 entry: Boolean = false,
-                                 canUseQ36MotionDial: Boolean = false,
-                                 onSelect: (ActionKind) -> Unit) {
+private fun RuleEditorActionMenu(
+    selected: ActionKind,
+    ready: Boolean,
+    canPass: Boolean,
+    binding: Boolean = false,
+    entry: Boolean = false,
+    canUseQ36MotionDial: Boolean = false,
+    canUseGyroWheel: Boolean = false,
+    onSelect: (ActionKind) -> Unit,
+) {
     fun label(kind: ActionKind) = if (binding && kind == ActionKind.KEYS) "快捷键" else kind.label
     val kinds = ActionKind.entries.filter { kind ->
         (canPass || kind != ActionKind.PASS) && (!entry || kind !in listOf(ActionKind.WHEEL, ActionKind.MENU)) &&
-            (kind != ActionKind.Q36_MOTION_DIAL || !entry && canUseQ36MotionDial)
+            (kind != ActionKind.Q36_MOTION_DIAL || !entry && canUseQ36MotionDial) &&
+            (kind != ActionKind.GYRO_WHEEL || binding && !entry && canUseGyroWheel)
     }
     var expanded by remember(ready) { mutableStateOf(false) }
     Box {
@@ -1007,6 +1031,25 @@ private fun KeyControl(
 }
 
 @Composable
+internal fun JoyConMotionCheck(host: UiHost, device: DeviceIdentity?, keyboardReady: Boolean) {
+    if (device == null) {
+        SupportingText("连接 Joy-Con 后可检测体感输入。")
+        return
+    }
+    var status by remember(device) { mutableStateOf("") }
+    LifecycleResumeEffect(device, keyboardReady) {
+        val probe = try {
+            host.observeHid(device, "gyroCheck") { status = it }
+        } catch (failure: Exception) {
+            status = failure.message ?: "无法检测 Joy-Con 体感输入"
+            null
+        }
+        onPauseOrDispose { probe?.close() }
+    }
+    if (status.isNotBlank()) SupportingText(status)
+}
+
+@Composable
 internal fun Q36MotionDialEditor(draft: MappingDraft, ready: Boolean, onChange: (MappingDraft) -> Unit) {
     val axes = Q36MotionAxis.entries
     SectionTitle("倾斜方向")
@@ -1036,7 +1079,7 @@ internal fun Q36MotionDialEditor(draft: MappingDraft, ready: Boolean, onChange: 
     KeyControl(draft.rightKeys, ready, draft.axis.positiveTiltLabel, positive, showEditIcon = false) {
         onChange(draft.copy(rightKeys = it))
     }
-    SupportingText("按住触发键，倾斜手柄发送快捷键，松开即停。")
+    SupportingText("按住按钮或保持摇杆方向，倾斜手柄发送快捷键。松开按钮或摇杆回中即停。")
 }
 
 @Composable

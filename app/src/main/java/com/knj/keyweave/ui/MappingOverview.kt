@@ -221,7 +221,7 @@ internal fun MappingOverview(
     val rotation = diagram?.rotation() ?: PadRotation.Normal
     fun keyTitle(slot: Int) = requireNotNull(diagram).displayKey(slot, rotation).title
     val controls = remember(pad, settings, diagram) {
-        pad?.padControls(settings).orEmpty().filterKeys { it <= (diagram?.keys?.size ?: 16) }
+        pad?.padControls(settings).orEmpty().filterKeys { it in diagram?.keysBySlot.orEmpty() }
     }
     val positions = controls.entries.associate { it.value.keyCode to it.key }
     fun signalPosition(signal: InputControl.Key): Int? =
@@ -251,6 +251,7 @@ internal fun MappingOverview(
     val groups = remember(entries) { entries.groupBy { it.deviceId } }
     val menus = LocalMenus.current
     val showPad = pad != null && diagram != null && customTemplate == null && query.isBlank()
+    val canCalibratePad = diagram != null && diagram != DeviceDiagram.Micro
     val showCustom = customTemplate != null && query.isBlank()
     // Empty controls can be selected, but only persisted rules belong in search and counts.
     val bindings = remember(entries, pad, controls) {
@@ -271,7 +272,8 @@ internal fun MappingOverview(
         if (signal.sequence == lastPhysicalSequence) return@LaunchedEffect
         lastPhysicalSequence = signal.sequence
         val device = pad ?: return@LaunchedEffect
-        if (!physicalSelectionEnabled || diagram != DeviceDiagram.Q36Pro || !showPad || !ready || !captureReady || editorContent != null ||
+        if (!physicalSelectionEnabled || (diagram != DeviceDiagram.Q36Pro && diagram !is DeviceDiagram.JoyCon) ||
+            !showPad || !ready || !captureReady || editorContent != null ||
             signal.deviceId != device.id || !signal.down || signal.repeat
         ) return@LaunchedEffect
 
@@ -477,13 +479,13 @@ internal fun MappingOverview(
                         val slot = pending
                         val status = when {
                             diagram == DeviceDiagram.Micro && slot == 15 && !pad.microKeyboard -> "星键 · D 档实测未上报独立信号。"
-                            slot != null && (diagram == DeviceDiagram.Q36Pro || diagram == DeviceDiagram.Q37Pro) ->
+                            slot != null && canCalibratePad ->
                                 if (captureReady) "${keyTitle(slot)} · 请按一下设备上的对应按键完成校准。"
                                 else "请连接设备并开启无障碍后再校准。"
                             slot != null -> "${keyTitle(slot)} · 请在「设备与连接 → 诊断与校准」中选择此键并录入信号。"
-                            diagram == DeviceDiagram.Q37Pro && captureReady -> "点击待校准键位，再操作设备上的对应控件。"
                             diagram == DeviceDiagram.Q36Pro && captureReady -> "点击待校准键位，再按一下设备上的对应按键。"
-                            diagram == DeviceDiagram.Q36Pro || diagram == DeviceDiagram.Q37Pro -> "连接设备并开启无障碍后，点击待校准键位即可校准。"
+                            canCalibratePad && captureReady -> "点击待校准键位，再操作设备上的对应控件。"
+                            canCalibratePad -> "连接设备并开启无障碍后，点击待校准键位即可校准。"
                             pad.microKeyboard -> "K 档 · 板载键盘输出。请切到 D 档重新连接以读取手柄键位。"
                             pad.readMicroKeys(settings) -> readerStatus
                             else -> "在设备校准中选择自动模式以读取手柄键位。"
@@ -526,7 +528,7 @@ internal fun MappingOverview(
                                 pending = slot.takeIf { it !in controls && it != pending }
                                 val binding = bindings[slot]
                                 if (binding != null || editorContent == null) onSelect(binding?.id)
-                                if ((diagram == DeviceDiagram.Q36Pro || diagram == DeviceDiagram.Q37Pro) && slot !in controls && editorContent == null) {
+                                if (canCalibratePad && slot !in controls && editorContent == null) {
                                     onCalibratePad(slot, keyTitle(slot))
                                 }
                             }

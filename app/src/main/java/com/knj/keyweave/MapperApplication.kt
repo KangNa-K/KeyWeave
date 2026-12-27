@@ -16,6 +16,8 @@ class MapperApplication : Application() {
         private set
     internal lateinit var usageStatsStore: com.knj.keyweave.model.UsageStatsStore
         private set
+    internal lateinit var inputUsageStatsStore: com.knj.keyweave.model.InputUsageStatsStore
+        private set
     internal lateinit var runtime: MapperRuntime
         private set
 
@@ -24,11 +26,19 @@ class MapperApplication : Application() {
         configStore = ConfigStore(filesDir)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         usageStatsStore = com.knj.keyweave.model.UsageStatsStore(filesDir.resolve("usage-statistics"), scope)
+        inputUsageStatsStore = com.knj.keyweave.model.InputUsageStatsStore(filesDir.resolve("usage-statistics"), scope)
         runtime = MapperRuntime(this, configStore, scope)
         scope.launch {
             runtime.actionEvents.collect { event ->
                 if (configStore.config.value.feedbackSettings.statisticsEnabled) {
                     usageStatsStore.record(event.usage)
+                }
+            }
+        }
+        scope.launch {
+            runtime.inputUsageEvents.collect { event ->
+                if (configStore.config.value.feedbackSettings.statisticsEnabled) {
+                    inputUsageStatsStore.record(event)
                 }
             }
         }

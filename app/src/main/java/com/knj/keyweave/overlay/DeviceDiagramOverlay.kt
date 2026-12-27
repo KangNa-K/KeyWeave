@@ -71,7 +71,7 @@ internal class DeviceDiagramOverlay(
     private var removed = false
     private var ratio = when (diagram) {
         is DeviceDiagram.TourBox -> tourBoxViewportWidth / tourBoxViewportHeight
-        is DeviceDiagram.Pad -> legendViewport.width / legendViewport.height
+        is DeviceDiagram.Pad -> PadRotation.Normal.ratio(diagram.viewport())
         is DeviceDiagram.Custom -> diagram.template.aspectRatio
     }
     private val image = ComposeView(service)
@@ -98,11 +98,11 @@ internal class DeviceDiagramOverlay(
             view.setViewTreeSavedStateRegistryOwner(this)
         }
         lifecycle.currentState = Lifecycle.State.RESUMED
-        handle.setContent { KeyWeaveManagementTheme { Toolbar() } }
+        handle.setContent { ConfiguredManagementTheme(config) { Toolbar() } }
         image.setContent {
-            KeyWeaveManagementTheme {
+            val current = config.collectAsState().value
+            ConfiguredManagementTheme(config) {
                 Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
-                    val current = config.collectAsState().value
                     // A diagram opened from the generic overlay menu has no
                     // preselected device. In that case follow the active
                     // device signal instead of filtering every signal out.
@@ -119,7 +119,7 @@ internal class DeviceDiagramOverlay(
                             val settings = device?.let { current.hidSettings[it.id] } ?: HidSettings()
                             val pressedSlots = device?.let { padPressedSlots(it, settings, heldKeys) }.orEmpty()
                             LaunchedEffect(rotation) {
-                                ratio = rotation.ratio(legendViewport)
+                                ratio = rotation.ratio(diagram.viewport())
                                 layout()
                             }
                             PadDeviceDiagram(diagram, selected = null, mapped = emptySet(), pressed = pressedSlots,

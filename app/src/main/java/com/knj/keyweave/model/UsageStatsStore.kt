@@ -24,11 +24,14 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Base64
 
-enum class UsageRange {
-    TODAY,
-    DAYS_7,
-    DAYS_30,
-    ALL,
+@kotlinx.serialization.Serializable
+enum class UsageRange(val label: String) {
+    TODAY("今天"),
+    DAYS_7("近 7 天"),
+    DAYS_30("近 30 天"),
+    YEAR_1("近一年"),
+    CUSTOM("自定义"),
+    ALL("全部时间"),
 }
 
 // Preserve the identifier already used by the local usage store.
@@ -75,6 +78,8 @@ data class UsageFilter(
     val packageName: String? = null,
     val profileId: String? = null,
     val planId: String? = null,
+    val startDay: String? = null,
+    val endDay: String? = null,
 )
 
 /** Stores daily aggregates in independent, versioned monthly files. */
@@ -116,13 +121,20 @@ internal class UsageStatsStore(
                 UsageRange.TODAY -> today
                 UsageRange.DAYS_7 -> today.minusDays(6)
                 UsageRange.DAYS_30 -> today.minusDays(29)
+                UsageRange.YEAR_1 -> today.minusYears(1).plusDays(1)
+                UsageRange.CUSTOM -> LocalDate.parse(filter.startDay ?: today.toString())
                 UsageRange.ALL -> null
             }
+            val lastDay = when (filter.range) {
+                UsageRange.CUSTOM -> filter.endDay?.let(LocalDate::parse) ?: today
+                else -> today
+            }
+            require(firstDay == null || firstDay <= lastDay) { "自定义统计日期范围无效" }
 
             readAllShardsLocked().values.asSequence()
                 .filter { aggregate ->
                     val day = LocalDate.parse(aggregate.day)
-                    (firstDay == null || day >= firstDay && day <= today) &&
+                    (firstDay == null || day >= firstDay && day <= lastDay) &&
                         (filter.deviceId == null || aggregate.deviceId == filter.deviceId) &&
                         (filter.packageName == null || aggregate.packageName == filter.packageName) &&
                         (filter.profileId == null || aggregate.profileId == filter.profileId) &&

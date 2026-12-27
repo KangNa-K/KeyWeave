@@ -3,7 +3,6 @@ package com.knj.keyweave.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -109,6 +108,7 @@ internal fun TourBoxBindingDiagram(
     viewportHeight: Dp = Dp.Infinity,
     usageCounts: Map<TourBoxControl, Long>? = null,
     heatLevels: Map<TourBoxControl, Float> = emptyMap(),
+    heroControls: Set<TourBoxControl> = emptySet(),
 ) {
     val geometry = remember(model) { tourBoxControlsFor(model).associateBy { it.id } }
     val heatMode = usageCounts != null || heatLevels.isNotEmpty()
@@ -245,7 +245,8 @@ internal fun TourBoxBindingDiagram(
                 TourBoxDeviceImage(model, selected, enabled,
                     Modifier.widthIn(max = fitWidth).testTag("tourBoxDiagramDevice"),
                     pressedControls, additionalSelection, intro,
-                    onChooseControl = onChoose, highlightedControls = emptyControls, heatLevels = heatLevels, heatMode = heatMode)
+                    onChooseControl = onChoose, highlightedControls = emptyControls, heatLevels = heatLevels,
+                    heatMode = heatMode, heroControls = heroControls)
                 val labels = left + right + directions
                 labels.forEachIndexed { index, label -> labelContent(label, index * 3 / labels.size) }
             }
@@ -389,7 +390,8 @@ internal fun TourBoxBindingDiagram(
                     TourBoxDeviceImage(model, selected, enabled,
                         Modifier.testTag("tourBoxDiagramDevice"),
                         pressedControls, additionalSelection, intro,
-                        onChooseControl = onChoose, highlightedControls = emptyControls, heatLevels = heatLevels, heatMode = heatMode)
+                        onChooseControl = onChoose, highlightedControls = emptyControls, heatLevels = heatLevels,
+                        heatMode = heatMode, heroControls = heroControls)
                 }
                 Column(Modifier.align(AbsoluteAlignment.CenterLeft).width(labelWidth)) {
                     left.forEach { labelContent(it, it.revealGroup) }
@@ -506,7 +508,7 @@ internal fun BindingDiagramLabelRow(
             Text(title, Modifier.weight(1f), style = titleStyle,
                 maxLines = if (combination) 2 else 1, overflow = TextOverflow.Ellipsis, color = actionColor)
             if (unavailable != null) {
-                val warning = if (isSystemInDarkTheme()) Color(0xFFFFC568) else Color(0xFF925200)
+                val warning = if (isManagementDarkTheme()) Color(0xFFFFC568) else Color(0xFF925200)
                 Text(unavailable, style = type.labelMedium, color = warning, maxLines = 1)
             } else if (empty && !combination) {
                 val accent = if (selected || onlyEmpty) colors.primary else colors.outline

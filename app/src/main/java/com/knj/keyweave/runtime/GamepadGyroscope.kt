@@ -28,11 +28,17 @@ internal class GamepadGyroscope(
         val (manager, sensor) = runCatching { sensorFor(deviceId) }.getOrNull() ?: return false
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                if (event.values.size < 3) return
+                if (event.values.size < 3 || event.timestamp <= 0) return
                 if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
                     onAcceleration(deviceId, event.values[0], event.values[1], event.values[2], event.timestamp)
                 } else {
-                    onSample(deviceId, event.values[0], event.values[1], event.values[2], event.timestamp)
+                    val raw = event.sensor.type == Sensor.TYPE_GYROSCOPE_UNCALIBRATED
+                    if (raw && event.values.size < 6) return
+                    fun value(i: Int) = event.values[i] - if (raw) event.values[i + 3] else 0f
+                    val x = value(0)
+                    val y = value(1)
+                    val z = value(2)
+                    if (x.isFinite() && y.isFinite() && z.isFinite()) onSample(deviceId, x, y, z, event.timestamp)
                 }
             }
 
@@ -58,7 +64,9 @@ internal class GamepadGyroscope(
     private fun sensorFor(deviceId: Int): Pair<SensorManager, Sensor>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         val manager = InputDevice.getDevice(deviceId)?.sensorManager ?: return null
-        val sensor = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return null
+        val sensor = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            ?: manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
+            ?: return null
         return manager to sensor
     }
 }

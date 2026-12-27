@@ -47,6 +47,9 @@ object ConfigValidation {
         require(config.gestureSettings.doubleClickIntervalMs in 100..800 &&
             config.gestureSettings.longPressThresholdMs in 200..1_200) { "按压识别间隔超出范围" }
         require(config.feedbackSettings.durationMs in 400..5_000) { "操作提示停留时间超出范围" }
+        require(config.appearance.customAccentArgb == null || config.appearance.customAccentArgb in 0..0xFFFFFFFFL) {
+            "自定义主题色无效"
+        }
         require(config.tourBoxHaptics.keys == com.knj.keyweave.tourbox.TourBoxWheel.entries.toSet()) {
             "TourBox 震动设置缺少滚轮或包含无效滚轮"
         }
@@ -153,6 +156,7 @@ object ConfigValidation {
     private fun validateCustomSignal(signal: InputControl.Key) {
         require(signal.scanCode in 0..MAX_HID_SCAN_CODE &&
             (signal.keyCode.hidAxis()?.let { signal.scanCode == 0 } == true ||
+                signal.keyCode.hidStickSlot()?.let { signal.scanCode == 0 } == true ||
                 signal.keyCode.hidSlot()?.let { signal.scanCode == 0 } == true ||
                 signal.keyCode in 1..1024 ||
                 signal.keyCode == 0 && signal.scanCode > 0 ||
@@ -243,7 +247,7 @@ object ConfigValidation {
                 validateTrigger(rule.trigger, device, action)
                 if (action is OutputAction.Q36MotionDial) {
                     require(device.supportsQ36MotionDial(rule.trigger, rule.sendMode)) {
-                        "体感旋钮仅支持 Q36 Pro K 档的实体单键或组合键按下与标准发送"
+                        "体感旋钮支持 Joy-Con 和 Q36 Pro K 档，请使用按下触发和标准发送"
                     }
                 }
                 if (action is OutputAction.PendingTouch) {

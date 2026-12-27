@@ -37,7 +37,9 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.knj.keyweave.ui.KeyWeaveManagementTheme
+import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.ui.ConfiguredManagementTheme
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,6 +48,7 @@ import kotlinx.coroutines.launch
 internal class ActionFeedbackOverlay(
     private val service: AccessibilityService,
     private val scope: CoroutineScope,
+    private val config: StateFlow<MappingConfig>,
 ) : SavedStateRegistryOwner {
     override val lifecycle = LifecycleRegistry(this)
     private val savedState = SavedStateRegistryController.create(this)
@@ -89,7 +92,7 @@ internal class ActionFeedbackOverlay(
             view.setViewTreeLifecycleOwner(this)
             view.setViewTreeSavedStateRegistryOwner(this)
             lifecycle.currentState = Lifecycle.State.RESUMED
-            view.setContent { KeyWeaveManagementTheme { Content() } }
+            view.setContent { ConfiguredManagementTheme(config) { Content() } }
         }
         window.x = ActionFeedbackPlacement.trailingOffsetPx(display.right, bounds.right, insets.right, density)
         window.y = ActionFeedbackPlacement.topOffsetPx(bounds.top, display.top + insets.top, density) - display.top

@@ -100,6 +100,39 @@ Input Reader State (Nums of device: 1):
         assertEquals((Math.PI / 90).toFloat(), axes[2], 0.000001f)
     }
 
+    @Test fun joyConCanReadAnImuOmittedFromAndroidsInputReader() {
+        val name = "Nintendo Switch Left Joy-Con"
+        val identity = device.copy(name = name, vendorId = 0x057e, productId = 0x2006)
+        fun controller(text: String) = text.replace("Control Pad", name).replace("Motion Sensors", "(IMU)")
+            .replace("bus=0x0003", "bus=0x0005").replace("bus:      0003", "bus:      0005")
+            .replace("1234", "057e").replace("abcd", "2006")
+        val padOnly = controller(dump)
+        val root = "/sys/devices/virtual/misc/uhid/0005:057E:2006.0061/input"
+        val links = mapOf(
+            "event12" to "$root/input21/event12",
+            "event14" to "$root/input22/event14",
+            "event15" to "${root.replace(".0061", ".0062")}/input23/event15",
+        )
+        val commands = mutableListOf<List<String>>()
+        val stream = controller(motionHeader) + "\n" + gyroFrame
+        val updates = runProbe(padOnly, stream, padOnly, commands, gyroOnly = true, selectedDevice = identity,
+            inputLinks = { links })
+        assertEquals("/dev/input/event14", commands[1].last())
+        assertEquals("GYRO_READY", updates.first())
+        assertTrue(updates[1].startsWith("GYRO:"))
+        val legacyName = runProbe(padOnly, stream.replace("(IMU)", "IMU"), padOnly,
+            gyroOnly = true, selectedDevice = identity, inputLinks = { links })
+        assertEquals("GYRO_READY", legacyName.first())
+        assertTrue(legacyName[1].startsWith("GYRO:"))
+        val wrongName = runProbe(padOnly, stream.replace("(IMU)", "Mouse"), padOnly,
+            gyroOnly = true, selectedDevice = identity, inputLinks = { links })
+        assertFalse(wrongName.any { it.startsWith("GYRO") })
+        var reads = 0
+        val changed = runProbe(padOnly, stream, padOnly, gyroOnly = true, selectedDevice = identity,
+            inputLinks = { if (++reads == 1) links else links - "event14" })
+        assertFalse(changed.any { it.startsWith("GYRO") })
+    }
+
     @Test fun gyroOnlyRejectsUnverifiedUnitsBeforeReadinessOrBufferedSamples() {
         for (metadata in listOf(
             motionCapabilities.replace("INPUT_PROP_ACCELEROMETER", "<none>"),
@@ -309,6 +342,69 @@ Input Reader State (Nums of device: 1):
         for (index in 12..14) assertTrue(messages.any { it.startsWith("/dev/input/event$index  EV_KEY") })
     }
 
+    @Test fun leftJoyConReportsMissingRailKeysOnSamsungAndKeepsStickInput() {
+        val name = "Nintendo Switch Left Joy-Con"
+        val identity = device.copy(name = name, vendorId = 0x057e, productId = 0x2006)
+        fun controller(text: String) = text.replace("Control Pad", name).replace("0003", "0005")
+            .replace("1234", "057e").replace("abcd", "2006")
+        val metadata = "min -32767, max 32767, fuzz 250, flat 500, resolution 0"
+        val stream = controller(header.substringBefore("\n0001 ")) + "\n" + """
+            events:
+              KEY (0001): 0135  0136  0138  013a  013d  0220  0221  0222
+                          0223
+              ABS (0003): 0000  : value -996, $metadata
+                          0001  : value -1620, $metadata
+            input props:
+              <none>
+            0003 0000 00007fff
+            0000 0000 00000000
+        """.trimIndent()
+        fun run(events: String) = runProbe(controller(dump), events, controller(dump),
+            wheelsOnly = true, selectedDevice = identity).dropLast(1)
+        assertEquals(listOf("JOY:READY", "RAIL:UNAVAILABLE:SL、SR", "JOY:20:1"), run(stream))
+        assertEquals(listOf("JOY:READY", "JOY:20:1"), run(stream.replace("0223", "0223  0137  0139")))
+        assertEquals(listOf("JOY:READY", "RAIL:UNAVAILABLE:SL", "JOY:20:1"), run(stream.replace("0223", "BTN_TR2")))
+    }
+
+    @Test fun joyConWheelReaderUsesBothAndroidStickLayoutsAndHandlesSyncLoss() {
+        for (right in listOf(false, true)) {
+            val side = if (right) "Right" else "Left"
+            val product = if (right) "2007" else "2006"
+            val name = "Nintendo Switch $side Joy-Con"
+            val identity = device.copy(name = name, vendorId = 0x057e, productId = product.toInt(16))
+            fun joyCon(text: String) = text.replace("Control Pad", name).replace("0003", "0005")
+                .replace("1234", "057e").replace("abcd", product)
+            val x = if (right) "0003" else "0000"
+            val y = if (right) "0004" else "0001"
+            val metadata = "min -32767, max 32767, fuzz 250, flat 500, resolution 0"
+            val events = joyCon(header.substringBefore("\n0001 ")) + "\n" + """
+                events:
+                  ABS (0003): $x  : value -833, $metadata
+                              $y  : value -1736, $metadata
+                input props:
+                  <none>
+                0000 0000 00000000
+                0003 $x 00007fff
+                0000 0000 00000000
+                0003 $y ffff8001
+                0000 0000 00000000
+                0003 $x 00000000
+                0003 $y 00000000
+                0000 0000 00000000
+                0000 0003 00000000
+                0003 $x 00007fff
+                0000 0000 00000000
+            """.trimIndent()
+            val commands = mutableListOf<List<String>>()
+            val output = runProbe(joyCon(dump), events, joyCon(dump), commands, wheelsOnly = true, selectedDevice = identity)
+            val up = if (right) 21 else 17
+            val east = up + 3
+            assertEquals("-v110", commands[1][1])
+            assertEquals(listOf("JOY:READY", "JOY:$east:1", "JOY:$up:1", "JOY:$up:0", "JOY:$east:0"), output.dropLast(1))
+            assertTrue(output.last().contains("同步丢失"))
+        }
+    }
+
     @Test fun wheelModeKeepsStatusAndOnlyReportsWholeStepsOncePerAxis() {
         val stream = header + "\n" + """
             0002 0000 00000001
@@ -417,6 +513,7 @@ Input Reader State (Nums of device: 1):
         wheelsOnly: Boolean = false,
         gyroOnly: Boolean = false,
         selectedDevice: DeviceIdentity = device,
+        inputLinks: () -> Map<String, String> = { emptyMap() },
     ): List<String> {
         val finished = CountDownLatch(1)
         val updates = mutableListOf<String>()
@@ -427,7 +524,7 @@ Input Reader State (Nums of device: 1):
             updates.add(message)
             completions.add(done)
             if (done) finished.countDown()
-        }, { closes++ }, wheelsOnly, gyroOnly, launch = { command ->
+        }, { closes++ }, wheelsOnly, gyroOnly, inputLinks = inputLinks, launch = { command ->
             commands.add(command)
             OutputProcess(responses.next())
         })

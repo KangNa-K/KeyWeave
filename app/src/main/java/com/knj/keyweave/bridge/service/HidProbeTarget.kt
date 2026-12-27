@@ -10,6 +10,7 @@ internal data class HidProbeNode(
     val device: DeviceIdentity,
     val bus: String,
     val name: String,
+    private val alternateName: String? = null,
 ) {
     // Add capabilities (32) and properties (64) on the same fd for axis metadata.
     // Unlike -p, the verbosity mask keeps reading events after printing metadata.
@@ -23,16 +24,27 @@ internal data class HidProbeNode(
             field("bus:") == bus &&
             field("vendor")?.toIntOrNull(16) == device.vendorId &&
             field("product")?.toIntOrNull(16) == device.productId &&
-            field("version")?.toIntOrNull(16) != null && field("name:") == "\"${device.name}\""
+            field("version")?.toIntOrNull(16) != null &&
+            field("name:")?.let { value ->
+                value == "\"${device.name}\"" || alternateName?.let { value == "\"$it\"" } == true
+            } == true
     }
 }
 
 private val whitespace = Regex("\\s+")
 
 @ConsistentCopyVisibility
-internal data class HidProbeTarget private constructor(val nodes: List<HidProbeNode>, val readerId: Int?) {
+internal data class HidProbeTarget private constructor(
+    val nodes: List<HidProbeNode>,
+    val readerId: Int?,
+    /** Exact HID instance directory of the selected first-generation Joy-Con, independent of IMU availability. */
+    val joyConSysfsPath: String?,
+    // Include the split reader in the identity checked again after opening the stream.
+    private val imuReaderId: Int?,
+) {
     private class Entry(val id: Int, val name: String) {
         var path: String? = null
+        var sysfsDevicePath: String? = null
         var descriptor: String? = null
         var identifier: String? = null
 
@@ -46,14 +58,61 @@ internal data class HidProbeTarget private constructor(val nodes: List<HidProbeN
         }
     }
 
+    // EventHub may omit a dedicated IMU from InputReader. Only accept a sibling
+    // of the selected evdev node on the exact same HID instance. The getevent
+    // stream must still pass the expected name, VID/PID, bus and axis checks.
+    fun withJoyConInputLinks(device: DeviceIdentity, links: Map<String, String>): HidProbeTarget? {
+        val anchor = nodes.singleOrNull { it.device.id == device.id } ?: return null
+        fun instanceOf(event: String): String? {
+            val path = links[event] ?: return null
+            if (path.substringAfterLast('/') != event) return null
+            val instance = inputEventPath.matchEntire(path)?.groupValues?.get(1) ?: return null
+            return joyConPath(device, anchor.bus, instance)
+        }
+        val event = anchor.path.substringAfterLast('/')
+        val instance = instanceOf(event) ?: return this
+        if (joyConSysfsPath != null && instance != joyConSysfsPath) return null
+        val siblings = links.keys.filter { candidate ->
+            candidate != event && eventName.matches(candidate) && instanceOf(candidate) == instance &&
+                nodes.none { it.path == "/dev/input/$candidate" }
+        }
+        val verified = copy(joyConSysfsPath = instance)
+        val sibling = siblings.singleOrNull() ?: return verified
+        val name = "${device.name} (IMU)"
+        val sensor = HidProbeNode(
+            -1, "/dev/input/$sibling", device.copy(name = name), anchor.bus, name,
+            alternateName = "${device.name} IMU",
+        )
+        return verified.copy(nodes = nodes + sensor)
+    }
+
     companion object {
+        private val eventName = Regex("event[0-9]+")
+        private val inputEventPath = Regex("""(.+)/input/input[0-9]+/event[0-9]+""")
+
+        private fun joyConPath(device: DeviceIdentity, bus: String, path: String?): String? {
+            if (device.vendorId != 0x057e || path == null) return null
+            val match = joyConHidPath.matchEntire(path) ?: return null
+            val (pathBus, product) = match.destructured
+            if (pathBus != bus || product.toInt(16) != device.productId) return null
+            val validName = when (device.productId) {
+                0x2006 -> device.name == "Nintendo Switch Left Joy-Con" || device.name == "Joy-Con (L)" || device.name == "Nintendo Joy-Con (L)"
+                0x2007 -> device.name == "Nintendo Switch Right Joy-Con" || device.name == "Joy-Con (R)" || device.name == "Nintendo Joy-Con (R)"
+                else -> false
+            }
+            return path.takeIf { validName }
+        }
+
         private val node = Regex("/dev/input/event[0-9]+")
+        private val joyConHidPath = Regex(
+            """/sys/devices/(?:[a-zA-Z0-9_:@,+-][a-zA-Z0-9_.:@,+-]*/)+(000[35]):057[eE]:(200[67])\.[0-9a-fA-F]{4}""",
+        )
         private val heading = Regex("(-?\\d+): (.*)")
         private val identity = Regex("bus=0x(000[35]), vendor=0x([0-9a-fA-F]{4}), product=0x([0-9a-fA-F]{4}), .+")
         private val readerHeading = Regex("Input Reader State(?: \\(.*\\))?:")
         private val group = Regex("EventHub Devices:\\s*\\[\\s*(-?\\d+(?:\\s+-?\\d+)*)\\s*]")
 
-        fun resolve(lines: Sequence<String>, device: DeviceIdentity): HidProbeTarget? {
+        fun resolve(lines: Sequence<String>, device: DeviceIdentity, gyroOnly: Boolean = false): HidProbeTarget? {
             if (device.transport != Transport.HID || device.id.isBlank() || device.name.isBlank()) return null
             val entries = mutableMapOf<Int, Entry>()
             val paths = mutableSetOf<String>()
@@ -103,6 +162,10 @@ internal data class HidProbeTarget private constructor(val nodes: List<HidProbeN
                         if (entry.path != null || (path.isNotEmpty() && !paths.add(path))) return null
                         entry.path = path
                     }
+                    line.startsWith("SysfsDevicePath:") -> {
+                        if (entry.sysfsDevicePath != null) return null
+                        entry.sysfsDevicePath = line.substringAfter(':').trim()
+                    }
                     line.startsWith("Descriptor:") -> {
                         if (entry.descriptor != null) return null
                         entry.descriptor = line.substringAfter(':').trim()
@@ -119,17 +182,43 @@ internal data class HidProbeTarget private constructor(val nodes: List<HidProbeN
             val owner = owners[anchor.id]
             if (groups.isNotEmpty() && owner == null) return null
             val ids = groups[owner] ?: listOf(anchor.id)
-            val nodes = ids.map { entries[it]?.verified(device) ?: return null }
-            if (nodes.any { it.bus != nodes.first().bus }) return null
+            val nodes = ids.mapTo(mutableListOf<HidProbeNode>()) { entries[it]?.verified(device) ?: return null }
+            val bus = nodes.first { it.hubId == anchor.id }.bus
+            val joyConPath = joyConPath(device, bus, anchor.sysfsDevicePath)
+            var imuReaderId: Int? = null
+            if (gyroOnly && joyConPath != null) {
+                // Android may expose hid-nintendo's IMU as a separate InputReader device.
+                // Identically named controllers can coexist, so compare the full instance path.
+                val instance = entries.values.filter { it.sysfsDevicePath == joyConPath }
+                if (instance.count { it.name == anchor.name } != 1) return null
+                for (id in ids) {
+                    val path = entries.getValue(id).sysfsDevicePath ?: continue
+                    if (path != joyConPath) return null
+                }
+                val sensors = instance.filter { motionNodeName.containsMatchIn(it.name) }
+                if (sensors.size > 1) return null
+                val sensor = sensors.singleOrNull()
+                if (sensor != null && sensor.name != "${anchor.name} (IMU)" &&
+                    sensor.name != "${anchor.name} IMU"
+                ) return null
+                if (sensor != null && sensor.id !in ids && owner != null) {
+                    if (nodes.any { it.isMotionSensor }) return null
+                    val sensorOwner = owners[sensor.id] ?: return null
+                    if (owner <= 0 || sensorOwner <= 0 || groups[sensorOwner]?.singleOrNull() != sensor.id) return null
+                    nodes.add(sensor.verified(device) ?: return null)
+                    imuReaderId = sensorOwner
+                }
+            }
+            if (nodes.any { it.bus != bus }) return null
             if (nodes.any { node -> entries.values.count { it.descriptor == node.device.id } != 1 }) return null
-            return HidProbeTarget(nodes.sortedBy { it.hubId }, owner)
+            return HidProbeTarget(nodes.sortedBy { it.hubId }, owner, joyConPath, imuReaderId)
         }
     }
 }
 
 // The controller's ordinary ABS_RX/RY/RZ axes can be sticks or triggers.
 // Only consider dedicated motion-node names after verifying device ownership.
-private val motionNodeName = Regex("""(?:\bmotion\s+sensors?|\(imu\)|\bgyroscope)\s*$""", RegexOption.IGNORE_CASE)
+private val motionNodeName = Regex("""(?:\bmotion\s+sensors?|\(imu\)|\bimu|\bgyroscope)\s*$""", RegexOption.IGNORE_CASE)
 
 internal val HidProbeNode.isMotionSensor: Boolean
     get() = motionNodeName.containsMatchIn(name)
@@ -150,7 +239,7 @@ internal val HidProbeNode.isQ36RelativeStickCandidate: Boolean
         name.contains("mouse", ignoreCase = true)
 
 private val capabilitySection = Regex("""[A-Z_?]+\s+\(([0-9a-f]{4})\):\s*(.*)""")
-private val gyroAxisInfo = Regex("""000([345])\s*:\s*value (-?\d+), min -?\d+, max -?\d+, fuzz -?\d+, flat -?\d+, resolution (-?\d+)""")
+private val gyroAxisInfo = Regex("""value (-?\d+), min -?\d+, max -?\d+, fuzz -?\d+, flat -?\d+, resolution (-?\d+)""")
 
 internal data class GyroAxisInfo(val value: Int, val resolution: Int)
 
@@ -176,12 +265,16 @@ internal fun readGyroAxes(reader: BufferedReader): List<GyroAxisInfo>? {
         if (section != null) absolute = section[1] == "0003"
         if (!absolute) continue
         val axisLine = section?.get(2) ?: line
-        if (!axisLine.startsWith("0003 ") && !axisLine.startsWith("0004 ") && !axisLine.startsWith("0005 ")) continue
-        val fields = gyroAxisInfo.matchEntire(axisLine)?.groupValues ?: return null
-        val axis = fields[1].toInt() - 3
+        val axis = when (axisLine.substringBefore(':').trim()) {
+            "0003", "ABS_RX" -> 0
+            "0004", "ABS_RY" -> 1
+            "0005", "ABS_RZ" -> 2
+            else -> continue
+        }
         if (axes[axis] != null) return null
-        val value = fields[2].toIntOrNull() ?: return null
-        val resolution = fields[3].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val fields = gyroAxisInfo.matchEntire(axisLine.substringAfter(':').trim())?.groupValues ?: return null
+        val value = fields[1].toIntOrNull() ?: return null
+        val resolution = fields[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
         axes[axis] = GyroAxisInfo(value, resolution)
     }
 }

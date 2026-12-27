@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,10 +34,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -68,6 +71,10 @@ import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.UsageAggregate
 import com.knj.keyweave.model.UsageFilter
 import com.knj.keyweave.model.UsageRange
+import com.knj.keyweave.model.InputUsageAggregate
+import com.knj.keyweave.model.InputUsageKind
+import com.knj.keyweave.model.HeatNormalization
+import com.knj.keyweave.model.UsageLabelMode
 import com.knj.keyweave.model.padControls
 import com.knj.keyweave.model.plansFor
 import com.knj.keyweave.model.resolveCustomSignal
@@ -83,6 +90,41 @@ private data class ControlUsage(
     val deviceName: String,
     val total: Long,
     val failures: Long,
+)
+
+private data class UnmappedInputScope(
+    val packageName: String?,
+    val planId: String?,
+    val count: Long,
+    val record: InputUsageAggregate,
+)
+
+private fun List<InputUsageAggregate>.unmappedScopes(): List<UnmappedInputScope> =
+    groupBy { it.packageName to it.planId }
+        .mapNotNull { (scope, items) ->
+            val count = items.sumOf { (it.count - it.mappedCount).coerceAtLeast(0L) }
+            if (count == 0L) null else UnmappedInputScope(
+                packageName = scope.first,
+                planId = scope.second,
+                count = count,
+                record = items.first(),
+            )
+        }
+        .sortedWith(compareByDescending(UnmappedInputScope::count).thenBy { it.packageName.orEmpty() })
+
+private fun InputUsageAggregate.asUsageAggregate() = UsageAggregate(
+    day = day,
+    deviceId = deviceId,
+    deviceName = deviceName,
+    controlId = controlId,
+    control = control,
+    gesture = kind,
+    action = "输入",
+    packageName = packageName,
+    profileId = profileId,
+    planId = planId,
+    successCount = count,
+    failureCount = 0,
 )
 
 @Composable
@@ -115,12 +157,13 @@ internal fun UsageHeatPage(
     initialPackage: String? = null,
     fromWorkbench: Boolean = false,
     tourBoxModel: TourBoxDiagramModel? = null,
+    onCreateMapping: ((InputUsageAggregate) -> Unit)? = null,
     onEditMapping: (UsageAggregate) -> Unit,
 ) {
     key(profile.id, initialDeviceId, initialPackage, fromWorkbench) {
         UsageHeatContent(
             host, state, profile, apps, devices, initialDeviceId, initialPackage, fromWorkbench,
-            tourBoxModel, onEditMapping, onUsageHeat = null,
+            tourBoxModel, onEditMapping, onCreateMapping, onUsageHeat = null,
         )
     }
 }
@@ -136,18 +179,23 @@ internal fun UsageHeatWorkbench(
     tourBoxModel: TourBoxDiagramModel? = null,
     apps: List<UiApp> = emptyList(),
     onEditMapping: ((UsageAggregate) -> Unit)? = null,
+    onCreateMapping: ((InputUsageAggregate) -> Unit)? = null,
     onUsageHeat: () -> Unit = {},
 ) {
     key(profile.id, deviceId, packageName) {
         UsageHeatContent(
             host, state, profile, apps, devices, deviceId, packageName, fromWorkbench = true,
-            tourBoxModel = tourBoxModel, onEditMapping = onEditMapping, onUsageHeat = onUsageHeat,
+            tourBoxModel = tourBoxModel, onEditMapping = onEditMapping,
+            onCreateMapping = onCreateMapping, onUsageHeat = onUsageHeat,
         )
     }
 }
 
 // Plan IDs such as "default" are local to a device and app scope.
 private fun UsageAggregate.planKey(): String? =
+    planId?.let { "$deviceId\u0000${packageName.orEmpty()}\u0000$it" }
+
+private fun InputUsageAggregate.planKey(): String? =
     planId?.let { "$deviceId\u0000${packageName.orEmpty()}\u0000$it" }
 
 private fun UsageAggregate.matchesScope(scope: String?): Boolean = when (scope) {
@@ -168,26 +216,49 @@ private fun UsageHeatContent(
     fromWorkbench: Boolean,
     tourBoxModel: TourBoxDiagramModel?,
     onEditMapping: ((UsageAggregate) -> Unit)?,
+    onCreateMapping: ((InputUsageAggregate) -> Unit)?,
     onUsageHeat: (() -> Unit)?,
 ) {
-    var range by rememberSaveable { mutableStateOf(UsageRange.DAYS_7) }
+    var range by rememberSaveable { mutableStateOf(state.config.appearance.defaultUsageRange) }
+    var customStart by rememberSaveable { mutableStateOf(java.time.LocalDate.now().minusDays(6).toString()) }
+    var customEnd by rememberSaveable { mutableStateOf(java.time.LocalDate.now().toString()) }
     var deviceId by rememberSaveable { mutableStateOf(initialDeviceId) }
     var scopePackage by rememberSaveable {
         mutableStateOf(initialPackage ?: GLOBAL_SCOPE.takeIf { fromWorkbench })
     }
     var planKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var inputKind by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showDetails by rememberSaveable { mutableStateOf(!fromWorkbench) }
+    var showDetails by rememberSaveable { mutableStateOf(state.config.appearance.usageDetailsExpanded && !fromWorkbench) }
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var retry by remember { mutableIntStateOf(0) }
-    var rows by remember(host, range, retry) { mutableStateOf<List<UsageAggregate>?>(null) }
-    var error by remember(host, range, retry) { mutableStateOf<String?>(null) }
+    var mappedRows by remember(host, range, customStart, customEnd, retry) { mutableStateOf<List<UsageAggregate>?>(null) }
+    var inputRows by remember(host, range, customStart, customEnd, retry) { mutableStateOf<List<InputUsageAggregate>?>(null) }
+    var allInputRows by remember(host, retry) { mutableStateOf<List<InputUsageAggregate>?>(null) }
+    var error by remember(host, range, customStart, customEnd, retry) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(host, range, retry) {
+    LaunchedEffect(host, range, customStart, customEnd, retry, profile.id, state.config.appearance.heatNormalization) {
         try {
-            rows = host.queryUsageStats(UsageFilter(range = range, profileId = profile.id))
+            val filter = UsageFilter(
+                range = range,
+                profileId = profile.id,
+                startDay = customStart.takeIf { range == UsageRange.CUSTOM },
+                endDay = customEnd.takeIf { range == UsageRange.CUSTOM },
+            )
+            mappedRows = host.queryUsageStats(filter)
+            inputRows = host.queryInputUsageStats(filter)
+            if (state.config.appearance.heatNormalization == HeatNormalization.ALL_HISTORY && range != UsageRange.ALL) {
+                val historyFilter = UsageFilter(UsageRange.ALL, profileId = profile.id)
+                try {
+                    allInputRows = host.queryInputUsageStats(historyFilter)
+                } catch (_: Exception) {
+                    allInputRows = inputRows
+                }
+            } else {
+                allInputRows = null
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -196,12 +267,32 @@ private fun UsageHeatContent(
     }
 
     val currentProfile = state.config.profiles.firstOrNull { it.id == profile.id } ?: profile
-    val records = rows.orEmpty()
+    val filteredMappedRows = mappedRows.orEmpty()
+    val filteredInputRows = inputRows.orEmpty()
+    val viewInputRows = remember(filteredInputRows, inputKind) {
+        filteredInputRows.filter { inputKind == null || it.kind == inputKind }
+    }
+    val inputScope = remember(viewInputRows, deviceId, scopePackage, planKey) {
+        viewInputRows.filter { row ->
+            (deviceId == null || row.deviceId == deviceId) &&
+                (scopePackage == null || row.packageName == scopePackage || scopePackage == GLOBAL_SCOPE && row.packageName == null) &&
+                (planKey == null || row.planKey() == planKey)
+        }
+    }
+    val records = viewInputRows.map(InputUsageAggregate::asUsageAggregate)
+    val historyRecords = (allInputRows ?: filteredInputRows)
+        .filter { inputKind == null || it.kind == inputKind }
+        .map(InputUsageAggregate::asUsageAggregate)
+    val rowsLoaded = mappedRows != null && inputRows != null
     val scoped = remember(records, deviceId, scopePackage) {
         records.filter { (deviceId == null || it.deviceId == deviceId) && it.matchesScope(scopePackage) }
     }
     val filtered = remember(scoped, planKey) {
         if (planKey == null) scoped else scoped.filter { it.planKey() == planKey }
+    }
+    val normalizationScoped = remember(historyRecords, deviceId, scopePackage, planKey) {
+        historyRecords.filter { (deviceId == null || it.deviceId == deviceId) && it.matchesScope(scopePackage) }
+            .let { rows -> if (planKey == null) rows else rows.filter { it.planKey() == planKey } }
     }
     val deviceNames = remember(devices, records) {
         records.associate { it.deviceId to it.deviceName } + devices.associate { it.id to it.name }
@@ -233,7 +324,15 @@ private fun UsageHeatContent(
             devices.forEach { putAll(usageControlNames(it, state.config, modelFor(it))) }
         }
     }
-    val controls = remember(filtered, names, deviceNames) {
+    val mappedRowsInScope = remember(filteredMappedRows, deviceId, scopePackage, planKey) {
+        filteredMappedRows.filter { row ->
+            (deviceId == null || row.deviceId == deviceId) &&
+                (scopePackage == null || row.matchesScope(scopePackage)) &&
+                (planKey == null || row.planKey() == planKey)
+        }
+    }
+    val controls = remember(filtered, mappedRowsInScope, names, deviceNames) {
+        val mappedByControl = mappedRowsInScope.groupBy(UsageAggregate::controlId)
         filtered.groupBy(UsageAggregate::controlId).map { (id, items) ->
             val first = items.first()
             ControlUsage(
@@ -242,13 +341,48 @@ private fun UsageHeatContent(
                 deviceId = first.deviceId,
                 deviceName = deviceNames[first.deviceId] ?: first.deviceName,
                 total = items.sumOf(UsageAggregate::total),
-                failures = items.sumOf(UsageAggregate::failureCount),
+                failures = mappedByControl[id].orEmpty().sumOf(UsageAggregate::failureCount),
             )
         }.sortedByDescending(ControlUsage::total)
     }
-    val selected = controls.firstOrNull { it.id == selectedId } ?: controls.firstOrNull()
-    val selectedRows = remember(filtered, selected?.id) {
-        filtered.filter { it.controlId == selected?.id }
+    val inputControlIds = remember(controls) { controls.mapTo(mutableSetOf(), ControlUsage::id) }
+    val historicalMappingControls = remember(mappedRowsInScope, inputControlIds, names, deviceNames) {
+        mappedRowsInScope.asSequence()
+            .filterNot { it.controlId in inputControlIds }
+            .groupBy(UsageAggregate::controlId)
+            .map { (id, items) ->
+                val first = items.first()
+                ControlUsage(
+                    id = id,
+                    label = names[id] ?: first.control,
+                    deviceId = first.deviceId,
+                    deviceName = deviceNames[first.deviceId] ?: first.deviceName,
+                    total = items.sumOf(UsageAggregate::total),
+                    failures = items.sumOf(UsageAggregate::failureCount),
+                )
+            }
+            .sortedByDescending(ControlUsage::total)
+    }
+    val selectableControls = controls + historicalMappingControls
+    val selected = selectableControls.firstOrNull { it.id == selectedId } ?: selectableControls.firstOrNull()
+    val selectedRows = remember(filteredMappedRows, selected?.id, deviceId, scopePackage, planKey) {
+        filteredMappedRows.filter { row ->
+            row.controlId == selected?.id &&
+                (deviceId == null || row.deviceId == deviceId) &&
+                (scopePackage == null || row.matchesScope(scopePackage)) &&
+                (planKey == null || row.planKey() == planKey)
+        }
+    }
+    val selectedInputRows = remember(inputScope, selected?.id) {
+        inputScope.filter { it.controlId == selected?.id }
+    }
+    val diagramUsageRows = remember(filtered, mappedRowsInScope, inputKind) {
+        if (inputKind != null) {
+            filtered
+        } else {
+            val inputControlIds = filtered.mapTo(mutableSetOf(), UsageAggregate::controlId)
+            filtered + mappedRowsInScope.filterNot { it.controlId in inputControlIds }
+        }
     }
     val editableRows = remember(selectedRows, currentProfile, devices, onEditMapping != null) {
         if (onEditMapping == null || devices.none { it.id == selected?.deviceId }) {
@@ -274,7 +408,20 @@ private fun UsageHeatContent(
     val hasDiagram = diagramDevice != null && (diagramDevice.transport != Transport.HID ||
         state.config.padDiagram(diagramDevice) != null ||
         state.config.customDevices.any { diagramDevice.id in it.boundDeviceIds })
-    val diagramRows = remember(filtered, diagramDevice) { filtered.filter { it.deviceId == diagramDevice?.id } }
+    val diagramRows = remember(diagramUsageRows, diagramDevice) {
+        diagramUsageRows.filter { it.deviceId == diagramDevice?.id }
+    }
+    val normalizationRows = remember(
+        normalizationScoped, filtered, mappedRowsInScope, diagramDevice,
+        state.config.appearance.heatNormalization, range, inputKind,
+    ) {
+        val source = if (state.config.appearance.heatNormalization == HeatNormalization.ALL_HISTORY && range != UsageRange.ALL) {
+            normalizationScoped
+        } else filtered
+        val inputControlIds = source.mapTo(mutableSetOf(), UsageAggregate::controlId)
+        val legacyRows = if (inputKind == null) mappedRowsInScope.filterNot { it.controlId in inputControlIds } else emptyList()
+        (source + legacyRows).filter { it.deviceId == diagramDevice?.id }
+    }
 
     fun resetSelection() {
         selectedId = null
@@ -282,7 +429,7 @@ private fun UsageHeatContent(
         scope.launch { listState.scrollToItem(0) }
     }
     fun selectControl(id: String) {
-        val index = controls.indexOfFirst { it.id == id }
+        val index = selectableControls.indexOfFirst { it.id == id }
         if (index < 0) return
         selectedId = id
         showDetails = true
@@ -290,13 +437,14 @@ private fun UsageHeatContent(
         val layout = listState.layoutInfo
         val item = layout.visibleItemsInfo.firstOrNull { it.key == id }
         if (item == null || item.offset < 0 || item.offset > layout.viewportEndOffset / 2) {
-            scope.launch { listState.animateScrollToItem(index + 1) }
+            val historyHeaderOffset = if (index >= controls.size && historicalMappingControls.isNotEmpty()) 1 else 0
+            scope.launch { listState.animateScrollToItem(index + 1 + historyHeaderOffset) }
         }
     }
 
     val statistics: @Composable (Modifier) -> Unit = { modifier ->
         ManagementPanel(modifier.testTag("usageHeatStatistics"), padding = 12.dp) {
-            if (rows == null && error == null) {
+            if (!rowsLoaded && error == null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else {
                 LazyColumn(
@@ -307,7 +455,7 @@ private fun UsageHeatContent(
                     item(key = "filters") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("按键使用次数", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                Text("输入热力", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                                 TextButton(onClick = { filtersOpen = !filtersOpen }) {
                                     Text(if (filtersOpen) "收起筛选" else "筛选")
                                 }
@@ -318,6 +466,26 @@ private fun UsageHeatContent(
                                 selected = range,
                                 onSelected = { range = it },
                             )
+                            if (range == UsageRange.CUSTOM) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = customStart,
+                                        onValueChange = { customStart = it },
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text("开始日期") },
+                                        placeholder = { Text("yyyy-MM-dd") },
+                                        singleLine = true,
+                                    )
+                                    OutlinedTextField(
+                                        value = customEnd,
+                                        onValueChange = { customEnd = it },
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text("结束日期") },
+                                        placeholder = { Text("yyyy-MM-dd") },
+                                        singleLine = true,
+                                    )
+                                }
+                            }
                             val planName = planChoices.firstOrNull { it.id == planKey }?.label
                                 ?: if (planKey == null) "全部方案" else "所选方案暂无记录"
                             val deviceName = deviceId?.let { deviceNames[it] ?: it } ?: "全部设备"
@@ -344,9 +512,43 @@ private fun UsageHeatContent(
                                     planKey = it
                                     resetSelection()
                                 }
+                                val inputKinds = InputUsageKind.entries.map { kind ->
+                                    WorkbenchChoice(kind.name, inputKindLabel(kind))
+                                }
+                                UsagePicker(
+                                    "输入类型",
+                                    "全部类型",
+                                    inputKind,
+                                    inputKinds,
+                                    fallback = inputKind?.let { selected ->
+                                        InputUsageKind.entries.firstOrNull { it.name == selected }?.let(::inputKindLabel)
+                                    },
+                                ) {
+                                    inputKind = it
+                                    resetSelection()
+                                }
                             } else {
                                 SupportingText("$deviceName · $scopeName · $planName", maxLines = 2)
                             }
+                            val inputTotal = inputScope.sumOf(InputUsageAggregate::count)
+                            val mappedInputTotal = inputScope.sumOf(InputUsageAggregate::mappedCount)
+                            val actionTotal = filteredMappedRows
+                                .filter { deviceId == null || it.deviceId == deviceId }
+                                .filter { scopePackage == null || it.matchesScope(scopePackage) }
+                                .filter { planKey == null || it.planKey() == planKey }
+                                .sumOf(UsageAggregate::total)
+                            val failureTotal = filteredMappedRows
+                                .filter { deviceId == null || it.deviceId == deviceId }
+                                .filter { scopePackage == null || it.matchesScope(scopePackage) }
+                                .filter { planKey == null || it.planKey() == planKey }
+                                .sumOf(UsageAggregate::failureCount)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                SupportingText("输入 $inputTotal")
+                                SupportingText("已映射 $mappedInputTotal")
+                                SupportingText("动作 $actionTotal")
+                                SupportingText("失败 $failureTotal")
+                            }
+                            InputHourDistribution(inputScope, range, customStart, customEnd)
                             HorizontalDivider(Modifier.padding(vertical = 6.dp))
                         }
                     }
@@ -356,23 +558,50 @@ private fun UsageHeatContent(
                             ErrorMessage(message)
                             TextButton(onClick = { retry++ }) { Text("重试") }
                         }
-                        controls.isEmpty() -> item {
+                        controls.isEmpty() && historicalMappingControls.isEmpty() -> item {
                             Text("还没有使用记录", style = MaterialTheme.typography.titleSmall)
                             SupportingText(
                                 if (records.isNotEmpty() || state.config.feedbackSettings.statisticsEnabled)
                                     "${usageRangeLabel(range)}没有匹配的记录，请调整时间或筛选条件。"
-                                else "在设置中开启「记录本地使用统计」后，完成的映射操作会显示在这里。",
+                                else "在设置中开启「记录本地使用统计」后，输入热力和映射结果会显示在这里。",
                             )
                         }
                         else -> {
-                            val maximum = controls.first().total.coerceAtLeast(1L)
-                            items(controls, key = ControlUsage::id) { control ->
-                                val active = selected?.id == control.id
-                                UsageRankRow(control, maximum, active, expanded = active && showDetails, showDevice = deviceId == null) {
-                                    if (active && showDetails) showDetails = false else selectControl(control.id)
+                            if (controls.isNotEmpty()) {
+                                val maximum = controls.first().total.coerceAtLeast(1L)
+                                items(controls, key = ControlUsage::id) { control ->
+                                    val active = selected?.id == control.id
+                                    UsageRankRow(control, maximum, active, expanded = active && showDetails, showDevice = deviceId == null) {
+                                        if (active && showDetails) showDetails = false else selectControl(control.id)
+                                    }
+                                    if (active && showDetails) {
+                                        UsageControlDetails(
+                                            control, selectedRows, editableRows, selectedInputRows, currentProfile,
+                                            devices, appNames, onEditMapping, onCreateMapping,
+                                        )
+                                    }
                                 }
-                                if (active && showDetails) {
-                                    UsageControlDetails(control, selectedRows, editableRows, appNames, onEditMapping)
+                            }
+                            if (historicalMappingControls.isNotEmpty()) {
+                                item(key = "historicalMappingHeader") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                                        Text("历史映射统计", style = MaterialTheme.typography.titleSmall)
+                                        SupportingText("当前筛选下没有输入记录的控件，保留其已有映射统计。")
+                                    }
+                                }
+                                val maximum = historicalMappingControls.first().total.coerceAtLeast(1L)
+                                items(historicalMappingControls, key = ControlUsage::id) { control ->
+                                    val active = selected?.id == control.id
+                                    UsageRankRow(control, maximum, active, expanded = active && showDetails, showDevice = deviceId == null) {
+                                        if (active && showDetails) showDetails = false else selectControl(control.id)
+                                    }
+                                    if (active && showDetails) {
+                                        UsageControlDetails(
+                                            control, selectedRows, editableRows, selectedInputRows, currentProfile,
+                                            devices, appNames, onEditMapping, onCreateMapping,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -412,6 +641,7 @@ private fun UsageHeatContent(
                     device = diagramDevice,
                     config = state.config,
                     aggregates = diagramRows,
+                    normalizationAggregates = normalizationRows,
                     tourBoxModel = modelFor(diagramDevice),
                     selectedControlId = selected?.id,
                     // Keep the diagram at its settled width while the statistics pane slides in.
@@ -496,7 +726,9 @@ private fun UsageRankRow(
                     Text(item.label, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                     if (showDevice) SupportingText(item.deviceName, maxLines = 1)
                 }
-                Text("${item.total} 次", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                usageLabelText(item.total, maximum)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
                 Icon(
                     if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     contentDescription = if (expanded) "收起使用明细" else "展开使用明细",
@@ -504,7 +736,10 @@ private fun UsageRankRow(
                     tint = colors.onSurfaceVariant,
                 )
             }
-            if (item.failures > 0) SupportingText("失败 ${item.failures} 次")
+            if (item.failures > 0) {
+                val failureText = usageLabelText(item.failures, item.total)
+                SupportingText(if (failureText == null) "失败" else "失败 $failureText")
+            }
             LinearProgressIndicator(
                 progress = { item.total.toFloat() / maximum },
                 modifier = Modifier.fillMaxWidth(),
@@ -520,20 +755,44 @@ private fun UsageControlDetails(
     control: ControlUsage,
     rows: List<UsageAggregate>,
     editableRows: List<UsageAggregate>,
+    inputRows: List<InputUsageAggregate>,
+    profile: Profile,
+    devices: List<DeviceIdentity>,
     appNames: Map<String, String>,
     onEditMapping: ((UsageAggregate) -> Unit)?,
+    onCreateMapping: ((InputUsageAggregate) -> Unit)?,
 ) {
     val actions = remember(rows) { rows.rankBy(UsageAggregate::action) }
     val gestures = remember(rows) { rows.rankBy(UsageAggregate::gesture) }
+    val actionMaximum = actions.maxOfOrNull { it.second } ?: 1L
+    val gestureMaximum = gestures.maxOfOrNull { it.second } ?: 1L
+    val unmappedScopes = inputRows.unmappedScopes()
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("${control.label} · 使用明细", style = MaterialTheme.typography.titleSmall)
-        SupportingText("触发 ${control.total} 次 · 失败 ${control.failures} 次")
+        val totalText = usageLabelText(control.total, control.total)
+        val failureText = usageLabelText(control.failures, control.total)
+        SupportingText(
+            buildString {
+                append("触发")
+                totalText?.let { append(" $it") }
+                if (control.failures > 0) {
+                    append(" · 失败")
+                    failureText?.let { append(" $it") }
+                }
+            },
+        )
         HorizontalDivider()
         Text("动作排行", style = MaterialTheme.typography.titleSmall)
-        actions.forEach { (name, count) -> Text("$name · $count 次", style = MaterialTheme.typography.bodyMedium) }
+        actions.forEach { (name, count) ->
+            val label = usageLabelText(count, actionMaximum)
+            Text(if (label == null) name else "$name · $label", style = MaterialTheme.typography.bodyMedium)
+        }
         HorizontalDivider()
         Text("手势统计", style = MaterialTheme.typography.titleSmall)
-        gestures.forEach { (name, count) -> Text("$name · $count 次", style = MaterialTheme.typography.bodyMedium) }
+        gestures.forEach { (name, count) ->
+            val label = usageLabelText(count, gestureMaximum)
+            Text(if (label == null) name else "$name · $label", style = MaterialTheme.typography.bodyMedium)
+        }
         if (onEditMapping != null) {
             editableRows.forEach { row ->
                 if (editableRows.size > 1) {
@@ -541,6 +800,27 @@ private fun UsageControlDetails(
                     SupportingText("$scope · ${row.gesture}")
                 }
                 TextButton(onClick = { onEditMapping(row) }) { Text("编辑「${row.action}」映射") }
+            }
+        }
+        if (onCreateMapping != null) {
+            if (unmappedScopes.isNotEmpty()) {
+                HorizontalDivider()
+                Text("未映射输入", style = MaterialTheme.typography.titleSmall)
+                unmappedScopes.forEach { inputScope ->
+                    val planGroup = profile.plansFor(control.deviceId, inputScope.packageName)
+                    val planId = inputScope.planId
+                    val planName = planGroup.plans.firstOrNull { it.id == planId }?.name
+                        ?: if (planId == null && planGroup.plans.size == 1) planGroup.active.name else "历史方案"
+                    val canCreate = devices.any { it.id == control.deviceId } &&
+                        (planId == planGroup.activeId || planId == null && planGroup.plans.size == 1)
+                    val appName = inputScope.packageName?.let { appNames[it] ?: it } ?: "全局"
+                    SupportingText("$appName · $planName · ${inputScope.count} 次")
+                    if (canCreate) {
+                        TextButton(onClick = { onCreateMapping(inputScope.record) }) { Text("新建映射") }
+                    } else {
+                        SupportingText("切换到当前方案后可创建映射。")
+                    }
+                }
             }
         }
     }
@@ -591,24 +871,170 @@ internal fun UsageHeatLabelRow(
 ) {
     BindingDiagramLabelRow(
         title = title,
-        actionSummary = "$count 次",
+        actionSummary = usageLabelText(count).orEmpty(),
         selected = selected,
         height = height,
         enabled = enabled,
         modifier = modifier,
         onClick = onClick,
     ) { color ->
-        Text("$count 次", color = color, style = MaterialTheme.typography.bodySmall)
+        usageLabelText(count)?.let { Text(it, color = color, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
 private const val GLOBAL_SCOPE = "__keyweave_global_scope__"
 
-private fun usageRangeLabel(range: UsageRange): String = when (range) {
-    UsageRange.TODAY -> "今天"
-    UsageRange.DAYS_7 -> "近 7 天"
-    UsageRange.DAYS_30 -> "近 30 天"
-    UsageRange.ALL -> "全部时间"
+private fun usageRangeLabel(range: UsageRange): String = range.label
+
+private fun inputKindLabel(kind: InputUsageKind): String = when (kind) {
+    InputUsageKind.PRESS -> "普通按键"
+    InputUsageKind.ROTARY_STEP -> "旋钮步进"
+    InputUsageKind.DIRECTION_STEP -> "方向步进"
+    InputUsageKind.MENU_SELECTION -> "菜单选择"
+}
+
+private data class InputTrendPoint(val label: String, val count: Long)
+
+private fun inputTrendPoints(
+    rows: List<InputUsageAggregate>,
+    range: UsageRange,
+    customStart: String,
+    customEnd: String,
+    today: java.time.LocalDate,
+): List<InputTrendPoint> {
+    if (range == UsageRange.TODAY) return emptyList()
+    val countsByDay = rows.groupBy(InputUsageAggregate::day)
+        .mapValues { (_, items) -> items.sumOf(InputUsageAggregate::count) }
+    if (range == UsageRange.YEAR_1) {
+        return (11L downTo 0L).map { offset ->
+            val month = java.time.YearMonth.from(today).minusMonths(offset)
+            InputTrendPoint("${month.monthValue}月", countsByDay.entries
+                .filter { runCatching { java.time.YearMonth.from(java.time.LocalDate.parse(it.key)) }.getOrNull() == month }
+                .sumOf { it.value })
+        }
+    }
+    val start = when (range) {
+        UsageRange.TODAY, UsageRange.YEAR_1 -> return emptyList()
+        UsageRange.DAYS_7 -> today.minusDays(6)
+        UsageRange.DAYS_30 -> today.minusDays(29)
+        UsageRange.CUSTOM -> runCatching { java.time.LocalDate.parse(customStart) }.getOrNull()
+            ?: return emptyList()
+        UsageRange.ALL -> countsByDay.keys.minOfOrNull { java.time.LocalDate.parse(it) } ?: return emptyList()
+    }
+    val end = when (range) {
+        UsageRange.TODAY, UsageRange.DAYS_7, UsageRange.DAYS_30, UsageRange.YEAR_1 -> today
+        UsageRange.CUSTOM -> runCatching { java.time.LocalDate.parse(customEnd) }.getOrNull() ?: return emptyList()
+        UsageRange.ALL -> countsByDay.keys.maxOfOrNull { java.time.LocalDate.parse(it) } ?: return emptyList()
+    }
+    if (start > end) return emptyList()
+    val dayCount = java.time.temporal.ChronoUnit.DAYS.between(start, end).toInt() + 1
+    val bucketCount = minOf(dayCount, 31)
+    return (0 until bucketCount).map { index ->
+        val firstDayOffset = index * dayCount / bucketCount
+        val lastDayOffset = ((index + 1) * dayCount / bucketCount - 1).coerceAtLeast(firstDayOffset)
+        val firstDay = start.plusDays(firstDayOffset.toLong())
+        var count = 0L
+        for (offset in firstDayOffset..lastDayOffset) {
+            count += countsByDay[start.plusDays(offset.toLong()).toString()] ?: 0L
+        }
+        InputTrendPoint("${firstDay.monthValue}/${firstDay.dayOfMonth}", count)
+    }
+}
+
+@Composable
+private fun InputHourDistribution(
+    rows: List<InputUsageAggregate>,
+    range: UsageRange,
+    customStart: String,
+    customEnd: String,
+) {
+    val counts = remember(rows) { rows.groupBy(InputUsageAggregate::hour).mapValues { (_, items) -> items.sumOf(InputUsageAggregate::count) } }
+    val maximum = counts.values.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("24 小时输入分布", style = MaterialTheme.typography.bodySmall)
+        Row(
+            Modifier.fillMaxWidth().height(44.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            repeat(24) { hour ->
+                val count = counts[hour] ?: 0L
+                val barHeight = if (count == 0L) 2.dp else (4f + 34f * count / maximum).dp
+                Box(Modifier.weight(1f).height(44.dp), contentAlignment = Alignment.BottomCenter) {
+                    Box(
+                        Modifier.fillMaxWidth().height(barHeight)
+                            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                            .background(if (count == 0L) MaterialTheme.colorScheme.surfaceVariant else usageHeatAccent()),
+                    )
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("00", "06", "12", "18", "24").forEach { Text(it, style = MaterialTheme.typography.labelSmall) }
+        }
+        InputDailyTrend(rows, range, customStart, customEnd)
+    }
+}
+
+@Composable
+private fun InputDailyTrend(rows: List<InputUsageAggregate>, range: UsageRange, customStart: String, customEnd: String) {
+    val today = java.time.LocalDate.now()
+    val points = remember(rows, range, customStart, customEnd, today) {
+        inputTrendPoints(rows, range, customStart, customEnd, today)
+    }
+    val maximum = points.maxOfOrNull(InputTrendPoint::count)?.coerceAtLeast(1L) ?: 1L
+    if (points.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("${usageRangeLabel(range)}输入趋势", style = MaterialTheme.typography.bodySmall)
+        Row(
+            Modifier.fillMaxWidth().height(50.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            points.forEach { point ->
+                val barHeight = if (point.count == 0L) 2.dp else (4f + 38f * point.count / maximum).dp
+                Box(Modifier.weight(1f).height(50.dp), contentAlignment = Alignment.BottomCenter) {
+                    Box(
+                        Modifier.fillMaxWidth(.6f).height(barHeight)
+                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                            .background(if (point.count == 0L) MaterialTheme.colorScheme.surfaceVariant else usageHeatAccent()),
+                    )
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val labels = listOf(0, points.size / 2, points.lastIndex).distinct()
+            labels.forEach { index -> Text(points[index].label, style = MaterialTheme.typography.labelSmall) }
+        }
+        InputActivityCalendar(rows, customEnd.takeIf { range == UsageRange.CUSTOM })
+    }
+}
+
+@Composable
+private fun InputActivityCalendar(rows: List<InputUsageAggregate>, requestedEnd: String?) {
+    val latestDay = remember(rows, requestedEnd) {
+        runCatching { requestedEnd?.let(java.time.LocalDate::parse) }.getOrNull()
+            ?: rows.maxOfOrNull { java.time.LocalDate.parse(it.day) }
+            ?: java.time.LocalDate.now()
+    }
+    val counts = remember(rows) {
+        rows.groupBy(InputUsageAggregate::day).mapValues { (_, items) -> items.sumOf(InputUsageAggregate::count) }
+    }
+    val maximum = counts.values.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("28 天活跃日历", style = MaterialTheme.typography.bodySmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            (27L downTo 0L).forEach { offset ->
+                val day = latestDay.minusDays(offset)
+                val count = counts[day.toString()] ?: 0L
+                Box(
+                    Modifier.size(12.dp).clip(RoundedCornerShape(3.dp))
+                        .background(usageHeatFill(MaterialTheme.colorScheme.surfaceVariant, usageHeatAccent(),
+                            usageHeatLevel(count, maximum))),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -634,6 +1060,7 @@ private fun UsageDeviceHeatDiagram(
     config: MappingConfig,
     aggregates: List<UsageAggregate>,
     modifier: Modifier = Modifier,
+    normalizationAggregates: List<UsageAggregate> = aggregates,
     tourBoxModel: TourBoxDiagramModel? = null,
     selectedControlId: String? = null,
     title: String? = null,
@@ -667,7 +1094,11 @@ private fun UsageDeviceHeatDiagram(
         }
     }
     val counts = remember(aggregates) { usageHeatCounts(aggregates.map { it.controlId to it.total }) }
+    val normalizationCounts = remember(normalizationAggregates) {
+        usageHeatCounts(normalizationAggregates.map { it.controlId to it.total })
+    }
     fun count(signal: InputControl): Long = counts[usageControlId(device.id, signal)] ?: 0L
+    fun normalizationCount(signal: InputControl): Long = normalizationCounts[usageControlId(device.id, signal)] ?: 0L
     fun choose(signal: InputControl?) {
         val id = usageControlId(device.id, signal ?: return)
         if (id in counts) onSelectControl(id)
@@ -687,12 +1118,23 @@ private fun UsageDeviceHeatDiagram(
         slots.values.distinct().map { id to (counts[it] ?: 0L) }
     })
     val diagramMaximum = (padCounts.values + tourBoxDisplayCounts.values + customCounts.values).maxOrNull() ?: 0L
+    val normalizationPadCounts = padControls.mapValues { (_, signal) -> normalizationCount(signal) }
+    val normalizationTourBoxCounts = tourBoxControls.mapValues { (_, signal) -> normalizationCount(signal) }
+    val normalizationTourBoxDisplayCounts = tourBoxHeatCounts(normalizationTourBoxCounts)
+    val normalizationCustomCounts = usageHeatCounts(customControls.flatMap { (id, slots) ->
+        slots.values.distinct().map { id to (normalizationCounts[it] ?: 0L) }
+    })
+    val heatMaximum = (normalizationPadCounts.values + normalizationTourBoxDisplayCounts.values +
+        normalizationCustomCounts.values).maxOrNull()?.coerceAtLeast(1L) ?: 1L
     val selectedPad = padControls.entries.firstOrNull { usageControlId(device.id, it.value) == selectedControlId }?.key
     val selectedTourBox = tourBoxControls.entries.firstOrNull { usageControlId(device.id, it.value) == selectedControlId }?.key
     val selectedCustom = customControls.entries.firstOrNull { selectedControlId in it.value.values }
     val selectedSlot = selectedCustom?.value?.entries?.firstOrNull { it.value == selectedControlId }?.key
     val deviceTitle = tourBox?.title ?: device.name
 
+    CompositionLocalProvider(
+        LocalUsageMaximum provides heatMaximum,
+    ) {
     ManagementPanel(modifier, padding = 12.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -704,7 +1146,7 @@ private fun UsageDeviceHeatDiagram(
             }
             if (onUsageHeat != null) UsageHeatToggleButton(active = true, enabled = true, onClick = onUsageHeat)
         }
-        UsageHeatLegend(diagramMaximum)
+        UsageHeatLegend(diagramMaximum, config.appearance.usageLabelMode)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val viewportHeight = maxHeight
             Column(
@@ -719,8 +1161,8 @@ private fun UsageDeviceHeatDiagram(
                         motion = templateForDevice.effectiveMotion(config.customDeviceMotion),
                         recentInput = null,
                         enabled = true,
-                        usageCounts = customSlotCounts,
-                        heatLevels = usageHeatLevels(customCounts),
+                        usageCounts = customSlotCounts.takeIf { config.appearance.usageLabelMode != UsageLabelMode.COLOR_ONLY },
+                        heatLevels = usageHeatLevels(customCounts, config.appearance.heatSensitivity.exponent, heatMaximum),
                         selectedControlId = selectedCustom?.key,
                         selectedSlot = selectedSlot,
                         onCustomControl = { control, slot ->
@@ -738,8 +1180,8 @@ private fun UsageDeviceHeatDiagram(
                         viewportHeight = viewportHeight,
                         intro = null,
                         onlyEmpty = false,
-                        usageCounts = padCounts,
-                        heatLevels = usageHeatLevels(padCounts),
+                        usageCounts = padCounts.takeIf { config.appearance.usageLabelMode != UsageLabelMode.COLOR_ONLY },
+                        heatLevels = usageHeatLevels(padCounts, config.appearance.heatSensitivity.exponent, heatMaximum),
                         onSelect = { keyId -> choose(padControls[keyId]) },
                     )
                     tourBox != null -> TourBoxBindingDiagram(
@@ -749,8 +1191,8 @@ private fun UsageDeviceHeatDiagram(
                         onlyEmpty = false,
                         enabled = true,
                         viewportHeight = viewportHeight,
-                        usageCounts = tourBoxCounts,
-                        heatLevels = usageHeatLevels(tourBoxDisplayCounts),
+                        usageCounts = tourBoxCounts.takeIf { config.appearance.usageLabelMode != UsageLabelMode.COLOR_ONLY },
+                        heatLevels = usageHeatLevels(tourBoxDisplayCounts, config.appearance.heatSensitivity.exponent, heatMaximum),
                         onChoose = chooseTourBox,
                         onChooseRotary = { face ->
                             tourBoxCounts.filterKeys { it.rotary && it.faceControl() == face }
@@ -761,10 +1203,11 @@ private fun UsageDeviceHeatDiagram(
             }
         }
     }
+    }
 }
 
 @Composable
-private fun UsageHeatLegend(maximum: Long) {
+private fun UsageHeatLegend(maximum: Long, labelMode: UsageLabelMode) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -779,15 +1222,15 @@ private fun UsageHeatLegend(maximum: Long) {
                 .background(
                     Brush.horizontalGradient(
                         listOf(
-                            usageHeatFill(scheme.surfaceVariant, scheme.primary, .01f),
-                            usageHeatFill(scheme.surfaceVariant, scheme.primary, 1f),
+                            usageHeatFill(scheme.surfaceVariant, usageHeatAccent(), .01f),
+                            usageHeatFill(scheme.surfaceVariant, usageHeatAccent(), 1f),
                         ),
                     ),
                 ),
         )
         SupportingText("触发多")
-        if (maximum > 0L) {
-            SupportingText("最多 $maximum 次")
+        if (labelMode != UsageLabelMode.COLOR_ONLY && maximum > 0L) {
+            SupportingText(if (labelMode == UsageLabelMode.COUNT) "最多 $maximum 次" else "最多 100%")
         }
     }
 }

@@ -3,9 +3,41 @@ package com.knj.keyweave.tourbox
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TourBoxProtocolTest {
+    @Test
+    fun reportedLitePacketsDoNotProduceButtonEvents() {
+        val packets = listOf(
+            "78 CF 31 67 09 B6 85 CB 1A C2 68 BD F0 00 00 00 14 00".replace(" ", "").hexToByteArray(),
+            "21040e0201040000".hexToByteArray(),
+        )
+        packets.forEach { packet ->
+            assertTrue(TourBoxProtocol.decodeNotification(packet).isNotEmpty())
+            assertNull(TourBoxProtocol.decodeBleNotification(packet))
+        }
+    }
+
+    @Test
+    fun bleButtonAndRotaryPacketsRetainTheirEdges() {
+        val packet = "028244c40484".hexToByteArray()
+        assertEquals(
+            listOf(
+                TourBoxControlEvent(TourBoxControl.TOP, true),
+                TourBoxControlEvent(TourBoxControl.TOP, false),
+                TourBoxControlEvent(TourBoxControl.KNOB_CW, true),
+                TourBoxControlEvent(TourBoxControl.KNOB_CW, false),
+                TourBoxControlEvent(TourBoxControl.KNOB_CCW, true),
+                TourBoxControlEvent(TourBoxControl.KNOB_CCW, false),
+            ),
+            TourBoxProtocol.decodeBleNotification(packet),
+        )
+        assertEquals(emptyList<TourBoxControlEvent>(), TourBoxProtocol.decodeBleNotification("c4".hexToByteArray()))
+        assertNull(TourBoxProtocol.decodeBleNotification(byteArrayOf()))
+    }
+
     @Test
     fun wheelHapticsChangeOnlyTheirProtocolBytes() {
         val defaults = TourBoxProtocol.configurationCommand()

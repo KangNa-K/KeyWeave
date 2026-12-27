@@ -50,6 +50,20 @@ class GyroMotionTest {
         assertEquals(-1, motion.wheel(.05f, -.04f, .01f, 1_600_000_000L).slot)
     }
 
+    @Test fun sustainedTiltStaysOnTheGyroAxisAndFollowsGripRotation() {
+        val motion = GyroMotion(.1f, 1f)
+        motion.acceleration(0f, 0f, 1f, 1L)
+        motion.wheel(0f, 0f, 0f, 1L)
+        repeat(200) {
+            val time = (it + 1) * 10_000_000L
+            motion.acceleration(-.3f, 0f, .95f, time)
+            motion.wheel(0f, if (it < 10) 3f else 0f, 0f, time)
+        }
+        assertEquals(2, motion.wheel(0f, 0f, 0f, 2_010_000_000L).slot)
+        val rotated = motion.wheel(0f, 0f, 0f, 2_020_000_000L) { roll, pitch -> -pitch to roll }
+        assertEquals(4, rotated.slot)
+    }
+
     @Test fun returningToNeutralClearsWheelSelection() {
         val motion = GyroMotion(.1f, 1f)
         motion.wheel(0f, 0f, 0f, 1_000_000_000L)

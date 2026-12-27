@@ -2,7 +2,6 @@ package com.knj.keyweave.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -254,6 +254,7 @@ private fun DrawScope.drawTourBoxDeviceArtwork(
     assembly: AssemblyDrawing? = null,
     heatLevels: Map<TourBoxControl, Float> = emptyMap(),
     heatMode: Boolean = heatLevels.isNotEmpty(),
+    heatAccent: Color = scheme.primary,
 ) {
     val ink = colors.ink
     if (assembly != null && frame != null && !frame.shellSettled) {
@@ -279,7 +280,7 @@ private fun DrawScope.drawTourBoxDeviceArtwork(
             }
             val color = when {
                 isPressed || accent || geometry.id == focusedMarker -> scheme.primary
-                heat > 0f -> usageHeatFill(ink, scheme.primary, heat)
+                heat > 0f -> usageHeatFill(ink, heatAccent, heat)
                 else -> ink
             }
             val alpha = frame?.markerAlpha(control.landing) ?: 1f
@@ -290,12 +291,12 @@ private fun DrawScope.drawTourBoxDeviceArtwork(
         val border = when {
             isSelected && heatMode -> scheme.onSurface
             isPressed || accent -> scheme.primary
-            heat > 0f -> usageHeatFill(ink, scheme.primary, heat)
+            heat > 0f -> usageHeatFill(ink, heatAccent, heat)
             else -> ink
         }
         val fill = when {
             isPressed -> scheme.primary
-            heat > 0f -> usageHeatFill(baseFill, scheme.primary, heat)
+            heat > 0f -> usageHeatFill(baseFill, heatAccent, heat)
             accent && !heatMode -> scheme.primaryContainer
             else -> baseFill
         }
@@ -421,7 +422,12 @@ private fun DrawScope.drawTourBoxFace(
 }
 
 @Composable
-internal fun TourBoxControlGlyph(control: TourBoxControl, model: TourBoxDiagramModel, tint: Color) {
+internal fun TourBoxControlGlyph(
+    control: TourBoxControl,
+    model: TourBoxDiagramModel,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
     val controls = tourBoxControlsFor(model)
     val faceControl = control.faceControl()
     val face = controls.firstOrNull { it.id == faceControl.id } ?: return
@@ -429,7 +435,7 @@ internal fun TourBoxControlGlyph(control: TourBoxControl, model: TourBoxDiagramM
     val isDpad = control.id.startsWith("dpad_")
     val faces = remember(model, faceControl) { if (isDpad) controls.filter { it.id.startsWith("dpad_") } else listOf(face) }
     val numbered = control == C1 || control == C2
-    Box(Modifier.size(28.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    Box(modifier.size(28.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         Canvas(Modifier.matchParentSize()) {
             val left = faces.minOf { it.x }
             val top = faces.minOf { it.y }
@@ -535,10 +541,12 @@ internal fun TourBoxDeviceImage(
     highlightedControls: Set<TourBoxControl> = emptySet(),
     heatLevels: Map<TourBoxControl, Float> = emptyMap(),
     heatMode: Boolean = heatLevels.isNotEmpty(),
+    heroControls: Set<TourBoxControl> = emptySet(),
 ) {
     val density = LocalDensity.current
     val scheme = MaterialTheme.colorScheme
-    val colors = model.illustrationColors(isSystemInDarkTheme())
+    val heatAccent = usageHeatAccent()
+    val colors = model.illustrationColors(isManagementDarkTheme())
     val keyIndication = ripple(color = scheme.primary)
     val controls = tourBoxControlsFor(model)
     val selectedFace = selectedControl?.takeIf { heatMode }?.faceControl()
@@ -583,6 +591,7 @@ internal fun TourBoxDeviceImage(
                         assembly = assembly,
                         heatLevels = heatLevels,
                         heatMode = heatMode,
+                        heatAccent = heatAccent,
                     )
                 }
             }
@@ -598,8 +607,7 @@ internal fun TourBoxDeviceImage(
                 val width = with(density) { ((unit * (control.x + control.width)).roundToPx() - left).toDp() }
                 val height = with(density) { ((unit * (control.y + control.height)).roundToPx() - top).toDp() }
                 val hitShape = if (control.circular) CircleShape else hitShapes[control.id]
-                Box(
-                    modifier = Modifier
+                val hitRegion = Modifier
                         .absoluteOffset { IntOffset(left, top) }
                         .size(width, height)
                         .then(if (hitShape != null) Modifier.clip(hitShape) else Modifier)
@@ -616,8 +624,22 @@ internal fun TourBoxDeviceImage(
                             contentDescription = control.label
                             selected = isSelected
                             if (isPressed) stateDescription = "按下"
-                        },
-                )
+                        }
+                val physicalControl = tourBoxControlsById.getValue(control.id)
+                if (physicalControl in heroControls) {
+                    BindingHeroAnchor(
+                        key = tourBoxControlHeroKey(physicalControl),
+                        endpoint = BindingHeroEndpoint.SOURCE,
+                        modifier = hitRegion,
+                        visibleWhenIdle = false,
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            TourBoxControlGlyph(physicalControl, model, scheme.primary)
+                        }
+                    }
+                } else {
+                    Box(modifier = hitRegion)
+                }
             }
         }
     }

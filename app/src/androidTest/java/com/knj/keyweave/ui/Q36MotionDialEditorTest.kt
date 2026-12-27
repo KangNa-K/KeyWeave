@@ -29,12 +29,56 @@ import com.knj.keyweave.model.OutputAction
 import com.knj.keyweave.model.Q36MotionAxis
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
+import com.knj.keyweave.model.slotKey
+import com.knj.keyweave.model.stickKey
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class Q36MotionDialEditorTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun joyConButtonStickPressAndStickDirectionOfferTheDialInTheBindingMenu() {
+        val pad = DeviceIdentity("left", "Nintendo Switch Left Joy-Con", Transport.HID, 0x057e, 0x2006)
+        val host = CalibrationHost(pad)
+        val initial = MappingDraft("default", null, deviceId = pad.id, learnedDevice = pad, control = slotKey(4))
+        val draft = mutableStateOf(initial)
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                EditorPanel(
+                    modifier = Modifier.fillMaxSize(), draft = draft.value, scopeName = "全局",
+                    device = pad, fallback = null, ready = true,
+                    motionCheck = { JoyConMotionCheck(host, pad, keyboardReady = true) },
+                    accessibility = AccessibilityStatus.CONNECTED, keyboardReady = true,
+                    fixedTourBoxModel = null, padLabel = "左 Joy-Con", availableGestures = emptySet(), apps = emptyList(),
+                    onChange = { draft.value = it }, onBack = {}, onAccess = {}, onLearn = {},
+                    onSelectApp = {}, onRecord = { _, _ -> }, onTestTouch = {}, onSave = {}, onDelete = null,
+                )
+            }
+        }
+
+        for (key in listOf(slotKey(4), InputControl.Key(106, 317), stickKey(20))) {
+            compose.runOnIdle { draft.value = initial.copy(control = key) }
+            compose.onNodeWithContentDescription("动作类型").performClick()
+            compose.onNodeWithText("体感旋钮").assertIsDisplayed().performClick()
+            compose.runOnIdle { host.observers.getValue("gyroCheck")("Joy-Con 体感不可用") }
+            compose.onNodeWithText("Joy-Con 体感不可用").assertIsDisplayed()
+            compose.onNodeWithText("向左倾斜").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("上下").performClick()
+            compose.onNodeWithText("向下倾斜").performScrollTo().assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(ActionKind.Q36_MOTION_DIAL, draft.value.kind)
+                assertEquals(key, draft.value.control)
+                assertEquals(Q36MotionAxis.VERTICAL, draft.value.axis)
+            }
+        }
+        compose.runOnIdle { draft.value = initial.copy(kind = ActionKind.GYRO_WHEEL) }
+        compose.runOnIdle { host.observers.getValue("gyroCheck")("Joy-Con 体感不可用") }
+        compose.onNodeWithText("Joy-Con 体感不可用").assertIsDisplayed()
+        compose.runOnIdle { draft.value = initial }
+        compose.runOnIdle { assertEquals(emptySet<String>(), host.observers.keys) }
+    }
 
     @Test
     fun selectingVerticalAxisUpdatesBothShortcutDirections() {

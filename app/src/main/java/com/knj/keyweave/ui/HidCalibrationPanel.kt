@@ -77,7 +77,9 @@ internal fun HidDialog(
     var migrate by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var target by remember { mutableIntStateOf(1) }
+    val diagram = state.config.padDiagram(device)
+    val firstSlot = diagram?.keys?.first()?.id ?: 1
+    var target by remember(diagram) { mutableIntStateOf(firstSlot) }
     var capture by remember(connected) { mutableStateOf<Capture?>(null) }
     var gyroCapture by remember(connected) { mutableStateOf(false) }
     var q36Busy by remember(connected) { mutableStateOf(false) }
@@ -91,12 +93,14 @@ internal fun HidDialog(
     val scope = rememberCoroutineScope()
     val problem = remember(draft) { draft.problem() }
     val editing = !saving && !q36Busy && capture == null && !gyroCapture
-    val diagram = state.config.padDiagram(device)
     val isQ36K = device.isQ36ProKMode()
     val lastSlot = if (diagram != null && target <= 16) 16 else if (target <= 128) 128 else 176
 
     fun advance() {
-        if (target < lastSlot) {
+        if (diagram is DeviceDiagram.JoyCon && target in diagram.keysBySlot) {
+            val next = diagram.keys.firstOrNull { it.id > target }
+            if (next != null) target = next.id else capture = null
+        } else if (target < lastSlot) {
             target++
         } else {
             capture = null
@@ -169,8 +173,8 @@ internal fun HidDialog(
         try {
             val signal = host.learnSignal(device.id)
             ensureActive()
-            if (signal.keyCode == 0) {
-                error = "该设备没有提供 Android 键码，请换一个按键输出方式后重试。"
+            if (!isGyroButtonKeyCode(signal.keyCode) || signal.keyCode == 0) {
+                error = "无法识别该按键的实体键码，请重试。"
             } else {
                 draft = draft.copy(gyro = draft.gyro.copy(wheelButtonCode = signal.keyCode))
                 error = null
@@ -284,6 +288,7 @@ internal fun HidDialog(
     }
 
     Dialog(onDismissRequest = { if (!saving) dismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        JoyConDialogInput()
         Surface(
             Modifier.dialogSize(DialogSize.Settings),
             shape = MaterialTheme.shapes.extraLarge,
@@ -373,9 +378,12 @@ internal fun HidDialog(
                                 HidColumns(wide, first = {
                                     SectionTitle("实时输入")
                                     LiveSignal(device, draft, live)
+                                    if (diagram is DeviceDiagram.JoyCon && connected) {
+                                        state.hidReaderStatus[device.id]?.let { SupportingText(it) }
+                                    }
                                     if (device.isMicro) {
                                         SupportingText(if (device.microKeyboard) "K 档仅提供键盘输出，切到 D 档并重连可读取手柄键位。"
-                                            else state.microStatus[device.id] ?: "请启用自动模式、无障碍及 Shizuku")
+                                            else state.hidReaderStatus[device.id] ?: "请启用自动模式、无障碍及 Shizuku")
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         DiagnosticChip(DiagnosticSource.BUTTONS, source, connected && editing && !activeUsb, ::toggleSource)
@@ -446,7 +454,7 @@ internal fun HidDialog(
                             HidPage.CALIBRATION -> {
                                 if (draft.mode != HidMode.AUTO) SupportingText("切换到自动模式后，校准的 K 键和旋钮映射才会生效。")
                                 val recordingControls: @Composable ColumnScope.() -> Unit = {
-                                    val name = if (diagram != null && target in 1..diagram.keys.size) {
+                                    val name = if (diagram != null && target in diagram.keysBySlot) {
                                         "${diagram.displayKey(target, diagram.rotation()).title} · K$target"
                                     } else slotLabel(target)
                                     SectionTitle(if (capture == null) "当前 · $name" else "请操作 $name")
@@ -475,7 +483,7 @@ internal fun HidDialog(
                                 HidColumns(wide, first = {
                                     LiveSignal(device, draft, live)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilterChip(target <= 128, { chooseSlot(1) }, enabled = editing, label = { Text("按键") })
+                                        FilterChip(target <= 128, { chooseSlot(firstSlot) }, enabled = editing, label = { Text("按键") })
                                         FilterChip(target > 128, { chooseSlot(129) }, enabled = editing, label = { Text("旋钮") })
                                         if (diagram != null && target <= 128) PadRotationButton(diagram)
                                     }
@@ -487,7 +495,7 @@ internal fun HidDialog(
                                             setOfNotNull(live?.takeIf { it.down }?.slot(device, draft)),
                                             onSelect = ::chooseSlot, enabled = editing,
                                             modifier = Modifier.align(Alignment.CenterHorizontally)
-                                                .widthIn(max = (if (wide) 248.dp else 192.dp) * rotation.ratio(legendViewport)),
+                                                .widthIn(max = (if (wide) 248.dp else 192.dp) * rotation.ratio(diagram.viewport())),
                                             rotation = rotation,
                                         )
                                     }
@@ -532,9 +540,8 @@ private fun UiHidSignal.slot(device: DeviceIdentity, settings: HidSettings): Int
     key.keyCode.hidSlot()?.let { return it }
     val auto = settings.copy(mode = HidMode.AUTO)
     val control = device.resolveHidKey(auto, key)
-    return control?.keyCode?.hidSlot() ?: if (device.isMicro) {
-        device.padControls(auto).entries.firstOrNull { it.value == control }?.key
-    } else null
+    return control?.keyCode?.hidSlot()
+        ?: device.padControls(auto).entries.firstOrNull { it.value.keyCode == control?.keyCode }?.key
 }
 
 @Composable
@@ -688,7 +695,8 @@ private fun MotionSettings(
         if (isQ36K && !showManualWheelKey) {
             TextButton(enabled = editing, onClick = { showManualWheelKey = true }) { Text("手动指定按住键") }
         } else {
-            GyroKeyCodeField("工具轮按住键码", gyro.wheelButtonCode, connected && editing, onCapture) {
+            GyroKeyCodeField("工具轮按住键码", gyro.wheelButtonCode, connected && editing, onCapture,
+                maxCode = 0x22ff) {
                     onChange(gyro.copy(wheelButtonCode = it))
             }
         }
@@ -759,7 +767,7 @@ private fun GyroKeyCodeField(
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             keyCode.toString(),
-            { text -> text.toIntOrNull()?.takeIf { it in 0..maxCode }?.let(onChange) },
+            { text -> text.toIntOrNull()?.takeIf { it in 0..maxCode && isGyroButtonKeyCode(it) }?.let(onChange) },
             modifier = Modifier.weight(1f), enabled = enabled, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },

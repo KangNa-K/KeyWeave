@@ -67,12 +67,12 @@ internal class TourBoxBleController(
         override fun onReceive(context: Context, intent: Intent) {
             if (closed) return
             when (intent.action) {
-                BluetoothDevice.ACTION_BOND_STATE_CHANGED, BluetoothDevice.ACTION_KEY_MISSING -> {
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED, ACTION_KEY_MISSING -> {
                     val peer = TourBoxBleLink.bondDevice(intent) ?: return
                     val address = activeSession?.peerAddress ?: reconnectDevice?.address
                     if (peer.address != address) return
                     val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
-                    val keyMissing = intent.action == BluetoothDevice.ACTION_KEY_MISSING
+                    val keyMissing = intent.action == ACTION_KEY_MISSING
                     diagnostics = diagnostics.copy(bond = if (keyMissing) BluetoothDevice.ERROR else state)
                     if (keyMissing || state == BluetoothDevice.BOND_NONE) {
                         pairingFailed(if (keyMissing) "系统缺少配对密钥" else "系统配对已中断")
@@ -92,7 +92,7 @@ internal class TourBoxBleController(
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
-            if (Build.VERSION.SDK_INT >= 36) addAction(BluetoothDevice.ACTION_KEY_MISSING)
+            if (Build.VERSION.SDK_INT >= 36) addAction(ACTION_KEY_MISSING)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // Bluetooth state can be broadcast by the privileged Bluetooth process.
@@ -122,6 +122,14 @@ internal class TourBoxBleController(
 
     fun applyHaptics() {
         activeSession?.applyHaptics()
+    }
+
+    fun startLearning() {
+        activeSession?.startLearning()
+    }
+
+    fun finishLearning(result: String) {
+        activeSession?.finishLearning(result)
     }
 
     fun disconnect() {
@@ -198,6 +206,7 @@ internal class TourBoxBleController(
 
     private fun endSession(message: String? = null) {
         val session = activeSession
+        diagnostics = diagnostics.finishLearning("连接已中断")
         activeSession = null
         session?.dispose()
         if (message != null) {
@@ -250,6 +259,7 @@ internal class TourBoxBleController(
     private inner class Session(val automatic: Boolean) {
         private var step = Step.SCANNING
         val isReady get() = step == Step.READY
+        private val acceptsInput get() = step == Step.READY || step == Step.HAPTICS_WRITING
         val isChoosing get() = step == Step.CHOOSING
         private var device: BleDevice? = null
         private val candidates = linkedMapOf<String, Pair<BleDevice, BluetoothDevice>>()
@@ -365,9 +375,9 @@ internal class TourBoxBleController(
                     fail("${initializationAction()}失败（$status）。请重启设备后重试。")
                     return@postGatt
                 }
-                // Android's completion is local for WRITE_TYPE_NO_RESPONSE. Keep the device's
-                // upstream pacing as well, including the delay before subscribing to FFF1.
-                val delayMs = if (packetIndex == 0) 100L else 10L
+                // WRITE_TYPE_NO_RESPONSE completion only confirms Android queued the write.
+                // Give the device time to process its unlock command before configuration.
+                val delayMs = if (packetIndex == 0) UNLOCK_TO_CONFIGURATION_DELAY_MS else CONFIGURATION_PACKET_DELAY_MS
                 packetIndex++
                 step = Step.WRITE_DELAY
                 schedule(delayMs) {
@@ -376,7 +386,7 @@ internal class TourBoxBleController(
                         else {
                             appliedHaptics = initialHaptics
                             diagnostics = diagnostics.copy(commands = "已发送")
-                            subscribe(gatt)
+                            finishInitialization()
                         }
                     }
                 }
@@ -396,16 +406,11 @@ internal class TourBoxBleController(
                         return@postGatt
                     }
                     mainHandler.removeCallbacksAndMessages(this@Session)
-                    step = Step.READY
-                    readySince = SystemClock.elapsedRealtime()
-                    diagnostics = diagnostics.copy(
-                        stage = "初始化完成", notifications = "已订阅", error = null, retrying = false,
-                    )
-                    val connected = checkNotNull(device)
-                    reconnectDevice = connected
-                    val identity = TourBoxDeviceIdentity.ble(connected.address, connected.name)
-                    report("${identity.name} 已通过蓝牙连接", identity)
-                    applyHaptics()
+                    diagnostics = diagnostics.copy(notifications = "已订阅")
+                    step = Step.WRITE_DELAY
+                    schedule(SUBSCRIPTION_TO_UNLOCK_DELAY_MS) {
+                        afterBond(gatt.device) { writeNextPacket(gatt) }
+                    }
                 }
 
             override fun onCharacteristicChanged(
@@ -585,7 +590,7 @@ internal class TourBoxBleController(
             commandCharacteristic = service.getCharacteristic(COMMAND_UUID)
                 ?.takeIf { (it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 }
                 ?: return missingService("FFF2 免响应写入")
-            writeNextPacket(gatt)
+            subscribe(gatt)
         }
 
         private fun writeNextPacket(gatt: BluetoothGatt) {
@@ -669,6 +674,20 @@ internal class TourBoxBleController(
             "写入配置（$packetIndex/${initializationPackets.lastIndex}）"
         }
 
+        private fun finishInitialization() {
+            appliedHaptics = initialHaptics
+            step = Step.READY
+            readySince = SystemClock.elapsedRealtime()
+            diagnostics = diagnostics.copy(
+                stage = "初始化完成", commands = "已发送", notifications = "已订阅", error = null, retrying = false,
+            )
+            val connected = checkNotNull(device)
+            reconnectDevice = connected
+            val identity = TourBoxDeviceIdentity.ble(connected.address, connected.name)
+            report("${identity.name} 已通过蓝牙连接", identity)
+            applyHaptics()
+        }
+
         @Suppress("DEPRECATION")
         private fun subscribe(gatt: BluetoothGatt) {
             step = Step.SUBSCRIBING
@@ -689,11 +708,42 @@ internal class TourBoxBleController(
 
         private fun handleNotification(gatt: BluetoothGatt, uuid: UUID, value: ByteArray) {
             val receivedAt = SystemClock.uptimeMillis()
+            val receivedAtMillis = System.currentTimeMillis()
             post {
-                if (this.gatt !== gatt || step !in setOf(Step.READY, Step.HAPTICS_WRITING) || uuid != NOTIFY_UUID) return@post
-                val events = TourBoxProtocol.decodeNotification(value)
-                if (events.isNotEmpty()) onInput(events, receivedAt)
+                if (this.gatt !== gatt ||
+                    step !in setOf(Step.SUBSCRIBING, Step.WRITING, Step.WRITE_DELAY, Step.READY, Step.HAPTICS_WRITING) ||
+                    uuid != NOTIFY_UUID
+                ) return@post
+                val events = TourBoxProtocol.decodeBleNotification(value)
+                diagnostics = diagnostics.recordNotification(value, events, receivedAtMillis)
+                reportDiagnostics()
+                if (acceptsInput && !events.isNullOrEmpty()) {
+                    onInput(events, receivedAt)
+                }
             }
+        }
+
+        fun startLearning() {
+            if (!acceptsInput) return
+            diagnostics = diagnostics.startLearning()
+            reportDiagnostics()
+        }
+
+        fun finishLearning(result: String) {
+            if (!diagnostics.learningActive) return
+            diagnostics = diagnostics.finishLearning(result)
+            reportDiagnostics()
+        }
+
+        private fun reportDiagnostics() {
+            val ready = acceptsInput
+            val name = device?.name ?: "TourBox"
+            report(
+                if (ready) "$name 已通过蓝牙连接" else "$name 正在初始化蓝牙连接",
+                connectedIdentity().takeIf { ready },
+                hapticWriteFailed = hapticWriteFailed,
+                connecting = !ready,
+            )
         }
 
         private fun post(action: () -> Unit) {
@@ -792,7 +842,11 @@ internal class TourBoxBleController(
 
     private companion object {
         const val TAG = "TourBoxBleController"
+        const val ACTION_KEY_MISSING = "android.bluetooth.device.action.KEY_MISSING"
         const val SCAN_TIMEOUT_MS = 10_000L
+        const val SUBSCRIPTION_TO_UNLOCK_DELAY_MS = 80L
+        const val UNLOCK_TO_CONFIGURATION_DELAY_MS = 1_000L
+        const val CONFIGURATION_PACKET_DELAY_MS = 10L
         val SERVICE_UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
         val NOTIFY_UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
         val COMMAND_UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")

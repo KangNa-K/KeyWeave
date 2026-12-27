@@ -55,9 +55,9 @@ internal data class SharedPlan(
 
     fun accepts(index: Int, target: DeviceIdentity) =
         (devices[index] == Transport.HID) == (target.transport == Transport.HID) &&
-            (!requiresQ36(index) || target.isQ36ProKMode())
+            (!requiresMotionDial(index) || target.supportsMotionDial)
 
-    private fun requiresQ36(index: Int) = scopes.any { scope ->
+    private fun requiresMotionDial(index: Int) = scopes.any { scope ->
         scope.device == index && scope.layouts.any { it.rules.requiresQ36MotionDial() }
     }
 
@@ -118,7 +118,7 @@ internal data class SharedPlan(
         val placeholders = devices.mapIndexed { index, transport ->
             DeviceIdentity(
                 bindings[index].ifEmpty { "slot-$index" },
-                if (requiresQ36(index)) Q36_PREVIEW_DEVICE_NAME else "",
+                if (requiresMotionDial(index)) Q36_PREVIEW_DEVICE_NAME else "",
                 transport,
             )
         }

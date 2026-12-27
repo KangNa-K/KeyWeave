@@ -94,11 +94,29 @@ internal fun HardwareCaptureButton(
 }
 
 @Composable
+internal fun JoyConDialogInput() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+    val app = view.context.applicationContext as? com.knj.keyweave.MapperApplication
+    androidx.compose.runtime.DisposableEffect(window, app) {
+        val previous = window?.callback
+        if (previous == null || app == null) return@DisposableEffect onDispose {}
+        val callback = object : android.view.Window.Callback by previous {
+            override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean =
+                app.runtime.handleJoystick(event) || previous.dispatchGenericMotionEvent(event)
+        }
+        window.callback = callback
+        onDispose { if (window.callback === callback) window.callback = previous }
+    }
+}
+
+@Composable
 internal fun InputRecordingDialog(prompt: String, device: DeviceIdentity?, onCancel: () -> Unit) {
     KeyWeaveAlertDialog(
         onDismissRequest = onCancel,
         title = "正在录入",
         text = {
+            JoyConDialogInput()
             Row(Modifier.verticalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)

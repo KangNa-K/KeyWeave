@@ -9,21 +9,39 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.knj.keyweave.model.AppearanceSettings
+import com.knj.keyweave.model.HeatPalette
+import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.model.ThemeMode
+import com.knj.keyweave.model.UsageLabelMode
+import kotlinx.coroutines.flow.StateFlow
+
+private val LocalHeatPalette = staticCompositionLocalOf { HeatPalette.ACCENT }
+private val LocalManagementDarkTheme = staticCompositionLocalOf { false }
+internal val LocalUsageLabelMode = staticCompositionLocalOf { UsageLabelMode.COLOR_ONLY }
+internal val LocalUsageMaximum = staticCompositionLocalOf { 1L }
 
 private val LightBackground = Color(0xFFF2F4F7)
 private val DarkBackground = Color(0xFF111316)
@@ -92,12 +110,12 @@ private val ManagementDarkColors = darkColorScheme(
     outlineVariant = Color(0xFF343A43),
 )
 
-private val ManagementShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(16.dp),
+private fun managementShapes(cornerScale: Float) = Shapes(
+    extraSmall = RoundedCornerShape((4 * cornerScale).dp),
+    small = RoundedCornerShape((8 * cornerScale).dp),
+    medium = RoundedCornerShape((12 * cornerScale).dp),
+    large = RoundedCornerShape((16 * cornerScale).dp),
+    extraLarge = RoundedCornerShape((20 * cornerScale).dp),
 )
 
 private val ManagementTypography = Typography().let { base ->
@@ -112,13 +130,89 @@ private val ManagementTypography = Typography().let { base ->
 }
 
 @Composable
-fun KeyWeaveManagementTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) ManagementDarkColors else ManagementLightColors,
-        typography = ManagementTypography,
-        shapes = ManagementShapes,
-        content = content,
+fun KeyWeaveManagementTheme(
+    appearance: AppearanceSettings = AppearanceSettings(),
+    content: @Composable () -> Unit,
+) {
+    val darkTheme = when (appearance.themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val accent = Color(appearance.customAccentArgb ?: appearance.accentPalette.argb)
+    val sourceColors = if (darkTheme) ManagementDarkColors else ManagementLightColors
+    val colors = sourceColors.withAccent(accent, darkTheme)
+    val baseDensity = LocalDensity.current
+    val densityScale = appearance.density.scale
+    val scaledDensity = Density(baseDensity.density * densityScale, baseDensity.fontScale)
+    CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
+        LocalHeatPalette provides appearance.heatPalette,
+        LocalManagementDarkTheme provides darkTheme,
+        LocalUsageLabelMode provides appearance.usageLabelMode,
+    ) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = ManagementTypography,
+            shapes = managementShapes(appearance.cornerStyle.scale),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun isManagementDarkTheme(): Boolean = LocalManagementDarkTheme.current
+
+@Composable
+internal fun usageLabelText(count: Long, maximum: Long = LocalUsageMaximum.current): String? = when (LocalUsageLabelMode.current) {
+    UsageLabelMode.COUNT -> "$count 次"
+    UsageLabelMode.PERCENTAGE -> "${(count.toFloat() / maximum.coerceAtLeast(1L) * 100f).toInt()}%"
+    UsageLabelMode.COLOR_ONLY -> null
+}
+
+@Composable
+internal fun usageHeatAccent(): Color = when (LocalHeatPalette.current) {
+    HeatPalette.ACCENT -> MaterialTheme.colorScheme.primary
+    HeatPalette.GREEN -> Color(if (MaterialTheme.colorScheme.surface.luminance() < .3f) 0xFF55D8A4 else 0xFF16845E)
+    HeatPalette.BLUE -> Color(if (MaterialTheme.colorScheme.surface.luminance() < .3f) 0xFF6DBBFF else 0xFF246FCE)
+    HeatPalette.ORANGE -> Color(if (MaterialTheme.colorScheme.surface.luminance() < .3f) 0xFFFFB25E else 0xFFB65A12)
+    HeatPalette.PURPLE -> Color(if (MaterialTheme.colorScheme.surface.luminance() < .3f) 0xFFC59AFF else 0xFF7442B2)
+    HeatPalette.MONOCHROME -> if (MaterialTheme.colorScheme.surface.luminance() < .3f) Color(0xFFE7EBF0) else Color(0xFF202833)
+}
+
+@Composable
+internal fun ConfiguredManagementTheme(config: StateFlow<MappingConfig>, content: @Composable () -> Unit) {
+    val appearance = config.collectAsState().value.appearance
+    KeyWeaveManagementTheme(appearance, content)
+}
+
+private fun ColorScheme.withAccent(accent: Color, darkTheme: Boolean): ColorScheme {
+    val primary = if (darkTheme) lerp(accent, Color.White, .2f) else accent
+    val onPrimary = contrastingForeground(primary)
+    val containerBase = if (darkTheme) surfaceContainerHigh else Color.White
+    val container = lerp(containerBase, primary, if (darkTheme) .34f else .13f)
+    val onContainer = if (darkTheme) lerp(primary, Color.White, .7f) else lerp(primary, Color(0xFF111827), .55f)
+    return copy(
+        primary = primary,
+        onPrimary = onPrimary,
+        primaryContainer = container,
+        onPrimaryContainer = onContainer,
     )
+}
+
+internal fun contrastingForeground(background: Color): Color {
+    val dark = Color(0xFF101418)
+    val light = Color.White
+    val backgroundLuminance = background.luminance()
+    val darkContrast = contrastRatio(backgroundLuminance, dark.luminance())
+    val lightContrast = contrastRatio(backgroundLuminance, light.luminance())
+    return if (darkContrast >= lightContrast) dark else light
+}
+
+private fun contrastRatio(firstLuminance: Float, secondLuminance: Float): Float {
+    val lighter = maxOf(firstLuminance, secondLuminance)
+    val darker = minOf(firstLuminance, secondLuminance)
+    return (lighter + .05f) / (darker + .05f)
 }
 
 @Composable

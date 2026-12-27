@@ -8,6 +8,31 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class Q36DialInputTest {
+    @Test fun joyConTiltUsesIntegratedMotionAndStopsOnReturnToNeutral() {
+        for (axis in Q36MotionAxis.entries) {
+            val motion = GyroMotion(.12f, 1f)
+            val dial = Q36DialInput(.12f, 1f, PadRotation.Normal, axis)
+            val horizontal = axis == Q36MotionAxis.HORIZONTAL
+            fun sample(time: Long, rate: Float): Direction? {
+                val x = if (horizontal) 0f else rate
+                val y = if (horizontal) rate else 0f
+                val (roll, pitch) = motion.tilt(x, y, 0f, time * 1_000_000L) ?: return null
+                dial.sampleTilt(roll, pitch)
+                return dial.step(time)
+            }
+            assertNull(sample(1, 0f))
+            assertNull(sample(51, 2f))
+            val positive = if (horizontal) Direction.RIGHT else Direction.DOWN
+            assertEquals(positive, sample(101, 2f))
+            assertNull(sample(90, -20f))
+            assertNull(sample(151, 0f))
+            assertEquals(positive, sample(211, 0f))
+            assertNull(sample(261, -4f))
+            assertNull(dial.direction)
+            assertEquals(if (horizontal) Direction.LEFT else Direction.UP, sample(311, -4f))
+        }
+    }
+
     @Test fun capturesTheOpeningPostureAndIgnoresSmallOrVerticalMotion() {
         val dial = Q36DialInput(.12f, 1f, PadRotation.Normal)
         dial.sample(.3f, -.2f)

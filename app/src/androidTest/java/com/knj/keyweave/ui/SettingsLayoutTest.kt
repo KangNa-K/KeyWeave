@@ -137,6 +137,16 @@ class SettingsLayoutTest(
     }
 
     @Test
+    fun appearanceSettingsDoNotOfferUsageViewSwitch() = withHost { host ->
+        showConstrainedSettings(host)
+        selectTab("外观与显示")
+        text("统计显示").performScrollTo().assertIsDisplayed()
+        text("默认视图").assertDoesNotExist()
+        text("映射效果").assertDoesNotExist()
+        text("默认时间").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun constrainedContentScrollsWhileTitleAndTabsStayFixed() = withHost { host ->
         showConstrainedSettings(host)
         selectTab("操作与反馈")

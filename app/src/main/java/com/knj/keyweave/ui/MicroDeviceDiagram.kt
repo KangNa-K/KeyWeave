@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.absoluteOffset
@@ -200,11 +199,16 @@ internal fun PadDeviceDiagram(
     heatLevels: Map<Int, Float> = emptyMap(),
     heatMode: Boolean = heatLevels.isNotEmpty(),
 ) {
-    val viewport = if (showShoulderLabels) legendViewport else microViewport
-    val directionalPivot = if (diagram == DeviceDiagram.Q37Pro) q37DpadCenter else dpad
+    val viewport = diagram.viewport(showShoulderLabels)
+    val directionalPivot = when (diagram) {
+        DeviceDiagram.Q37Pro -> q37DpadCenter
+        is DeviceDiagram.JoyCon -> joyConDpadCenter
+        else -> dpad
+    }
     val placement = if (intro == null) Modifier else Modifier.onGloballyPositioned(intro::onDevicePositioned)
-    val colors = TourBoxDiagramModel.ELITE_PLUS.illustrationColors(isSystemInDarkTheme())
+    val colors = TourBoxDiagramModel.ELITE_PLUS.illustrationColors(isManagementDarkTheme())
     val scheme = MaterialTheme.colorScheme
+    val heatAccent = usageHeatAccent()
     BoxWithConstraints(
         modifier.then(placement).fillMaxWidth().aspectRatio(rotation.ratio(viewport)).padRotation(rotation),
         contentAlignment = AbsoluteAlignment.TopLeft,
@@ -217,7 +221,10 @@ internal fun PadDeviceDiagram(
             scaleX = intro.frame.shellScale
             scaleY = scaleX
         }
-        Box(Modifier.matchParentSize()) {
+        val artwork = if (diagram is DeviceDiagram.JoyCon) {
+            Modifier.semantics { contentDescription = "${diagram.title} 设备图" }
+        } else Modifier
+        Box(Modifier.matchParentSize().then(artwork)) {
             Canvas(Modifier.matchParentSize().then(shell)) {
                 translate(originX.toPx(), originY.toPx()) {
                     scale(unit.toPx(), pivot = Offset.Zero) {
@@ -225,6 +232,8 @@ internal fun PadDeviceDiagram(
                             DeviceDiagram.Micro -> drawMicroShell(colors)
                             DeviceDiagram.Q36Pro -> drawQ36ProShell(colors)
                             DeviceDiagram.Q37Pro -> drawQ37ProShell(colors)
+                            DeviceDiagram.W911 -> drawW911Shell(colors)
+                            is DeviceDiagram.JoyCon -> drawJoyConShells(diagram, colors, rotation)
                         }
                     }
                 }
@@ -235,6 +244,8 @@ internal fun PadDeviceDiagram(
                         when (diagram) {
                             DeviceDiagram.Q36Pro -> drawQ36ProStick(colors)
                             DeviceDiagram.Q37Pro -> drawQ37ProDpad(colors)
+                            DeviceDiagram.W911 -> Unit
+                            is DeviceDiagram.JoyCon -> Unit
                             DeviceDiagram.Micro -> {
                                 drawPath(cross, colors.seam, style = Stroke(8f, join = StrokeJoin.Round))
                                 drawPath(cross, colors.key)
@@ -270,7 +281,7 @@ internal fun PadDeviceDiagram(
                         .clickable(source, indication = null, enabled = enabled, role = Role.Button) { onSelect(key.id) },
                 ) {
                     val fill = when {
-                        heatMode -> usageHeatFill(colors.key, scheme.primary, heat)
+                        heatMode -> usageHeatFill(colors.key, heatAccent, heat)
                         active -> scheme.primary
                         chosen -> scheme.primaryContainer
                         key.id in highlightedKeys -> scheme.primaryContainer
@@ -295,12 +306,16 @@ internal fun PadDeviceDiagram(
                         scale(unitPx, unitPx, Offset.Zero)
                     }) {
                         translate(-hit.left, -hit.top) {
-                            if (key.id in 9..12) {
+                            if (key.id in 9..12 && diagram !is DeviceDiagram.JoyCon) {
                                 drawShoulder(diagram, key, fill, border, showShoulderLabels, rotation)
                             }
                             translate(key.center.x, key.center.y) {
                                 rotate(key.angle, pivot = Offset.Zero) {
-                                    if (diagram == DeviceDiagram.Q37Pro) {
+                                    if (diagram is DeviceDiagram.JoyCon) {
+                                        drawJoyConFace(key.id, fill, ink, border, accent, rotation, diagram.secondGeneration)
+                                    } else if (diagram == DeviceDiagram.W911) {
+                                        drawW911Face(key, fill, ink, border, accent)
+                                    } else if (diagram == DeviceDiagram.Q37Pro) {
                                         drawQ37ProFace(key.id, fill, ink, border, accent, rotation)
                                     } else if (diagram == DeviceDiagram.Q36Pro && (key.id <= 4 || key.id >= 13)) {
                                         drawQ36ProFace(key.id, fill, ink, border, accent, rotation)
@@ -387,7 +402,7 @@ private fun DrawScope.drawShoulder(diagram: DeviceDiagram.Pad, key: PadKey, fill
     val inner = key.id == 11 || key.id == 12
     val cap = when (diagram) {
         DeviceDiagram.Micro -> if (inner) innerShoulder else shoulder
-        DeviceDiagram.Q36Pro, DeviceDiagram.Q37Pro -> if (inner) q36InnerShoulder else q36Shoulder
+        else -> if (inner) q36InnerShoulder else q36Shoulder
     }
     scale(if (right) -1f else 1f, 1f, pivot = Offset(207f, 0f)) {
         drawPath(cap, fill)
@@ -412,7 +427,11 @@ private fun faceRadius(id: Int) = when (id) {
     else -> 17.5f
 }
 
-internal fun DrawScope.drawFace(id: Int, fill: Color, ink: Color, border: Color, accent: Boolean, rotation: PadRotation = PadRotation.Normal) {
+internal fun DrawScope.drawFace(
+    id: Int, fill: Color, ink: Color, border: Color, accent: Boolean,
+    rotation: PadRotation = PadRotation.Normal,
+    outlineStroke: Stroke = if (accent) Stroke(2.6f) else outline,
+) {
     if (id in 1..4) {
         if (accent) {
             drawPath(arm, fill)
@@ -423,7 +442,7 @@ internal fun DrawScope.drawFace(id: Int, fill: Color, ink: Color, border: Color,
     }
     val radius = faceRadius(id)
     drawCircle(fill, radius, Offset.Zero)
-    drawCircle(border, radius, Offset.Zero, style = if (accent) Stroke(2.6f) else outline)
+    drawCircle(border, radius, Offset.Zero, style = outlineStroke)
     val glyph = glyphs.getValue(id)
     rotate(-rotation.degrees.toFloat(), pivot = Offset.Zero) {
         when (id) {

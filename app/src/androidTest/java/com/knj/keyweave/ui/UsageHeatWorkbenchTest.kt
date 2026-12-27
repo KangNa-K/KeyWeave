@@ -81,7 +81,10 @@ class UsageHeatWorkbenchTest {
         val left = compose.onNodeWithTag("usageHeatDevicePanel").fetchSemanticsNode().boundsInRoot
         val right = compose.onNodeWithTag("usageHeatStatistics").fetchSemanticsNode().boundsInRoot
         assertTrue("Statistics must follow the device pane vertically", right.top >= left.bottom)
-        compose.onNodeWithTag(rowTag(DIAL_CCW)).assertIsDisplayed().performClick()
+        val row = hasTestTag(rowTag(DIAL_CCW))
+        compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("usageHeatStatistics")))
+            .performScrollToNode(row)
+        compose.onNode(row).assertIsDisplayed().performClick()
         compose.onNodeWithTag(rowTag(DIAL_CCW)).assertIsSelected()
         screenshot("heat-workbench-narrow")
         compose.onNodeWithTag("tourBoxLabel:${DIAL_CCW.id}").performScrollTo().performClick()
@@ -320,7 +323,10 @@ class UsageHeatWorkbenchTest {
             else -> listOf(device)
         }
         val profile = Profile("heat-profile", "默认", devices = devices)
-        val state = UiState(config = MappingConfig(profiles = listOf(profile), activeProfileId = profile.id),
+        val state = UiState(config = MappingConfig(
+            profiles = listOf(profile), activeProfileId = profile.id,
+            appearance = AppearanceSettings(usageLabelMode = UsageLabelMode.COUNT),
+        ),
             devices = devices.map(::UiDevice), devicesLoaded = true)
         backend.state.value = state
         if (!empty) {
@@ -328,7 +334,7 @@ class UsageHeatWorkbenchTest {
                 else listOf(KNOB_CW to 26L, SCROLL_UP to 7L, DIAL_CCW to 1L, TOP to 2L)
             backend.usageRows = counts.map { (control, count) ->
                 UsageAggregate(
-                    day = "2026-12-19", deviceId = device.id, deviceName = device.name,
+                    day = java.time.LocalDate.now().toString(), deviceId = device.id, deviceName = device.name,
                     controlId = usageControlId(device.id, InputControl.TourBox(control.code, control.rotary)),
                     control = "旧名称 ${control.code}", gesture = "按下", action = "画笔", packageName = null,
                     profileId = profile.id, planId = null, successCount = count, failureCount = 0,
@@ -367,7 +373,7 @@ class UsageHeatWorkbenchTest {
                     LocalConfiguration provides configuration,
                     LocalDensity provides Density(density.density, fontScale),
                 ) {
-                    KeyWeaveManagementTheme {
+                    KeyWeaveManagementTheme(state.config.appearance) {
                         Box(if (narrow) Modifier.width(480.dp).fillMaxSize() else Modifier.fillMaxSize()) {
                             if (closed.value) {
                                 androidx.compose.material3.Text("已返回设备图")

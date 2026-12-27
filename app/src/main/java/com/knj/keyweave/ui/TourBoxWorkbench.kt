@@ -112,6 +112,8 @@ private data class TourBoxBindingKeys(val control: TourBoxControl, val prefix: T
     val label: String get() = listOfNotNull(prefix, control).joinToString(" → ") { it.label() }
 }
 
+private class EditorContentHolder(var content: (@Composable (Modifier) -> Unit)?)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TourBoxWorkbench(
@@ -131,6 +133,7 @@ internal fun TourBoxWorkbench(
     onEditControl: (TourBoxControl, TourBoxControl?, TriggerGesture) -> Unit,
     onRule: (RuleRow) -> Unit,
     editorContent: (@Composable (Modifier) -> Unit)? = null,
+    editorHeroKey: String? = null,
     onEditorBack: () -> Unit = {},
     onOverviewVisible: (Boolean) -> Unit = {},
     intro: TourBoxLaunchIntro? = null,
@@ -166,6 +169,25 @@ internal fun TourBoxWorkbench(
     val detail = selected?.takeIf { it.id in allControls }?.let { TourBoxBindingKeys(it, selectedPrefix) }
     val combinationMode = combinationTab || detail?.prefix != null
     val expanded = detail != null || browserOpen || editorContent != null
+    var displayedEditorKey by remember { mutableStateOf<String?>(null) }
+    val editorKeyForRender = editorHeroKey ?: displayedEditorKey
+    val editorHolder = remember(editorKeyForRender) { EditorContentHolder(editorContent) }
+    if (editorContent != null) editorHolder.content = editorContent
+    SideEffect { if (editorHeroKey != null) displayedEditorKey = editorHeroKey }
+    val reducedMotion = rememberSystemReducedMotion()
+    val panelMotionMs = if (reducedMotion) 1 else PANEL_MOTION_MS
+    var editorProgress by remember { mutableFloatStateOf(if (editorContent != null) 1f else 0f) }
+    LaunchedEffect(editorContent != null, editorKeyForRender) {
+        val target = if (editorContent != null) 1f else 0f
+        if (editorProgress != target) {
+            animate(
+                initialValue = editorProgress,
+                targetValue = target,
+                animationSpec = tween(panelMotionMs, easing = FastOutSlowInEasing),
+            ) { value, _ -> editorProgress = value.coerceIn(0f, 1f) }
+        }
+    }
+    val paneExpanded = expanded || editorProgress > .001f
     val overviewVisible = !expanded && !mapScrollState.canScrollBackward
     SideEffect { onOverviewVisible(overviewVisible) }
     val livePress = physicalSelection?.takeIf { ready && canConfigure && !editing && it.sequence != lastHandledPress }
@@ -174,6 +196,12 @@ internal fun TourBoxWorkbench(
     val visibleCombinations = combinations.filter { keys ->
         combinationKeyFilter == null || keys.control == combinationKeyFilter || keys.prefix == combinationKeyFilter
     }
+
+    // Retain the visible panel through its exit so closing doesn't flash the binding list.
+    var displayedDetail by remember { mutableStateOf(detail) }
+    SideEffect { if (expanded) displayedDetail = detail }
+    val panelDetail = if (expanded) detail else displayedDetail
+    val heroDetail = detail ?: displayedDetail
 
     fun resetDetail() {
         adding = false
@@ -189,7 +217,8 @@ internal fun TourBoxWorkbench(
         combinationKeyFilter = null
         resetDetail()
         if (mapScrollState.value != 0) coroutine.launch {
-            mapScrollState.animateScrollTo(0, tween(PANEL_MOTION_MS, easing = FastOutSlowInEasing))
+            if (reducedMotion) mapScrollState.scrollTo(0)
+            else mapScrollState.animateScrollTo(0, tween(panelMotionMs, easing = FastOutSlowInEasing))
         }
     }
 
@@ -327,15 +356,16 @@ internal fun TourBoxWorkbench(
             onChoose = choose, onChooseRotary = { face ->
                 wheelControls.getValue(face).firstOrNull { it.id in allControls }?.let(choose)
             },
+            heroControls = buildSet {
+                heroDetail?.prefix?.let(::add)
+                heroDetail?.control?.let(::add)
+            },
             intro = intro,
             viewportHeight = viewportHeight,
         )
     }
 
     // Retain the visible panel through its exit so closing doesn't flash the binding list.
-    var displayedDetail by remember { mutableStateOf(detail) }
-    SideEffect { if (expanded) displayedDetail = detail }
-    val panelDetail = if (expanded) detail else displayedDetail
     val panelRotation = panelDetail?.control?.takeIf { panelDetail.prefix == null && it.rotary }
         ?.let { control -> wheelControls.entries.firstOrNull { control in it.value } }
     val panel: @Composable (Modifier) -> Unit = { modifier ->
@@ -363,6 +393,7 @@ internal fun TourBoxWorkbench(
                                 inputs, model, bindings, interactive && canConfigure,
                                 cornerParent = corners,
                                 rotation = panelRotation?.key,
+                                heroControl = panelDetail.control,
                                 onTune = if (wheel != null && onTuneWheel != null && interactive) ({ onTuneWheel(wheel) }) else null,
                                 onBack = ::showOverview,
                                 backEnabled = interactive,
@@ -438,11 +469,17 @@ internal fun TourBoxWorkbench(
             }
         }
     }
-    BindingWorkbenchPanes(expanded, onDismiss = when {
+    BindingWorkbenchPanes(paneExpanded, onDismiss = when {
         !ready -> null
         editing -> onEditorBack
         else -> ::showOverview
-    }, detailContent = editorContent ?: panel) { modifier, wide, diagramWidth ->
+    }, detailContent = panel, editorContent = editorHolder.content,
+        editorProgress = editorProgress,
+        heroProgresses = editorKeyForRender?.let { mapOf(it to editorProgress) } ?: emptyMap(),
+        panelHeroKeys = buildSet {
+            heroDetail?.prefix?.let { add(tourBoxControlHeroKey(it)) }
+            heroDetail?.control?.let { add(tourBoxControlHeroKey(it)) }
+        }) { modifier, wide, diagramWidth ->
         ManagementPanel(modifier, padding = 0.dp, intro = intro) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val compactHeight = wide && maxHeight < 492.dp
@@ -481,8 +518,14 @@ internal fun BindingWorkbenchPanes(
     onDismiss: (() -> Unit)? = null,
     onCollapsed: (() -> Unit)? = null,
     detailContent: @Composable (Modifier) -> Unit,
+    editorContent: (@Composable (Modifier) -> Unit)? = null,
+    editorProgress: Float = 0f,
+    heroProgresses: Map<String, Float> = emptyMap(),
+    panelHeroKeys: Set<String> = emptySet(),
     overviewContent: @Composable (Modifier, Boolean, Dp) -> Unit,
 ) {
+    val reducedMotion = rememberSystemReducedMotion()
+    val panelMotionMs = if (reducedMotion) 1 else PANEL_MOTION_MS
     val dismiss by rememberUpdatedState(onDismiss)
     val collapsed by rememberUpdatedState(onCollapsed)
     var progress by remember { mutableFloatStateOf(if (expanded && !animateOnEnter) 1f else 0f) }
@@ -499,13 +542,19 @@ internal fun BindingWorkbenchPanes(
         if (progress != target) {
             animate(
                 initialValue = progress, targetValue = target, initialVelocity = velocity ?: 0f,
-                animationSpec = if (velocity == null) tween(PANEL_MOTION_MS, easing = FastOutSlowInEasing)
+                animationSpec = if (reducedMotion) tween(panelMotionMs)
+                    else if (velocity == null) tween(panelMotionMs, easing = FastOutSlowInEasing)
                     else spring(visibilityThreshold = .001f),
             ) { value, _ -> progress = value.coerceIn(0f, 1f) }
         }
         releaseVelocity = null
     }
-    BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
+    val resolvedHeroProgresses = heroProgresses + panelHeroKeys.associateWith { progress }
+    BindingHeroHost(
+        progressByKey = resolvedHeroProgresses,
+        modifier = modifier.fillMaxSize().clipToBounds(),
+    ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val fontScale = density.fontScale.coerceAtLeast(1f)
         val effectiveWidth = (LocalWorkspaceWidth.current ?: maxWidth).value / fontScale
@@ -600,8 +649,26 @@ internal fun BindingWorkbenchPanes(
                     Box(Modifier.size(40.dp, 4.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
                 }
             }
-            detailContent(Modifier.weight(1f).fillMaxWidth())
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    Modifier.matchParentSize().graphicsLayer {
+                        alpha = (1f - editorProgress).coerceIn(0f, 1f)
+                    },
+                ) {
+                    detailContent(Modifier.fillMaxSize())
+                }
+                editorContent?.let { content ->
+                    Box(
+                        Modifier.matchParentSize().graphicsLayer {
+                            alpha = editorProgress.coerceIn(0f, 1f)
+                        },
+                    ) {
+                        content(Modifier.fillMaxSize())
+                    }
+                }
+            }
         }
+    }
     }
 }
 
@@ -613,6 +680,7 @@ private fun TourBoxBindingDetail(
     ready: Boolean,
     cornerParent: NestedCorners,
     rotation: TourBoxControl?,
+    heroControl: TourBoxControl?,
     onTune: (() -> Unit)?,
     onBack: () -> Unit,
     backEnabled: Boolean,
@@ -621,11 +689,23 @@ private fun TourBoxBindingDetail(
     val keys = inputs.first()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         BindingDetailHeader(rotation?.rotationName() ?: keys.label, backEnabled, "返回设备总览", onBack)
-        keys.prefix?.let { prefix ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TourBoxControlGlyph(prefix, model, MaterialTheme.colorScheme.primary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            keys.prefix?.let { prefix ->
+                BindingHeroAnchor(
+                    key = tourBoxControlHeroKey(prefix),
+                    endpoint = BindingHeroEndpoint.TARGET,
+                ) {
+                    TourBoxControlGlyph(prefix, model, MaterialTheme.colorScheme.primary)
+                }
                 Text("→", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TourBoxControlGlyph(keys.control, model, MaterialTheme.colorScheme.primary)
+            }
+            (heroControl ?: keys.control).let { control ->
+                BindingHeroAnchor(
+                    key = tourBoxControlHeroKey(control),
+                    endpoint = BindingHeroEndpoint.TARGET,
+                ) {
+                    TourBoxControlGlyph(control, model, MaterialTheme.colorScheme.primary)
+                }
             }
         }
         if (onTune != null) {
@@ -641,15 +721,19 @@ private fun TourBoxBindingDetail(
             val present = available.filter { it in rows }
             val blankPress = present.isEmpty()
             if (blankPress) {
-                BindingActionSlot(TriggerGesture.PRESS, null, ready, input.label.takeIf { rotation != null }, cornerParent) {
-                    onEdit(input, TriggerGesture.PRESS, null)
-                }
+                BindingActionSlot(
+                    TriggerGesture.PRESS, null, ready, input.label.takeIf { rotation != null }, cornerParent,
+                    heroKey = tourBoxActionHeroKey(input.control, input.prefix, TriggerGesture.PRESS, null),
+                    onClick = { onEdit(input, TriggerGesture.PRESS, null) },
+                )
             } else present.forEachIndexed { index, gesture ->
                 val row = rows[gesture]
                 if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 8.dp))
-                BindingActionSlot(gesture, row, ready, input.label.takeIf { rotation != null }, cornerParent) {
-                    onEdit(input, gesture, row)
-                }
+                BindingActionSlot(
+                    gesture, row, ready, input.label.takeIf { rotation != null }, cornerParent,
+                    heroKey = tourBoxActionHeroKey(input.control, input.prefix, gesture, row?.rule?.id),
+                    onClick = { onEdit(input, gesture, row) },
+                )
             }
             if (present.any { it != TriggerGesture.PRESS }) {
                 SupportingText("已启用多手势识别，普通动作需要等待手势判定。")
@@ -738,6 +822,7 @@ internal fun BindingActionSlot(
     group: String?,
     cornerParent: NestedCorners,
     status: String? = row?.bindingStatus ?: "应用专属".takeIf { row?.rule?.packageName != null },
+    heroKey: String? = null,
     onClick: () -> Unit,
 ) {
     val slot = cornerParent.child(MaterialTheme.shapes.small)
@@ -746,38 +831,40 @@ internal fun BindingActionSlot(
         row.inherited -> "查看继承"
         else -> "编辑绑定"
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth().then(slot.modifier).semantics {
-            contentDescription = listOfNotNull(group, gesture.label(), operation).joinToString(" · ")
-        },
-        shape = slot.shape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        onClick = onClick,
-        enabled = ready,
-    ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+    BindingHeroAnchorIf(heroKey, BindingHeroEndpoint.SOURCE, modifier = Modifier.fillMaxWidth().then(slot.modifier)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = listOfNotNull(group, gesture.label(), operation).joinToString(" · ")
+            },
+            shape = slot.shape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            onClick = onClick,
+            enabled = ready,
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(gesture.label(), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (row != null) {
-                    RuleOutput(row.displayRule)
-                    status?.let { SupportingText(it) }
-                } else if (ready) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Outlined.Add, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("添加绑定", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                } else SupportingText("未绑定")
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(gesture.label(), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (row != null) {
+                        RuleOutput(row.displayRule)
+                        status?.let { SupportingText(it) }
+                    } else if (ready) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Outlined.Add, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("添加绑定", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    } else SupportingText("未绑定")
+                }
+                if (ready && row != null) Icon(
+                    if (row.inherited) Icons.AutoMirrored.Outlined.KeyboardArrowRight else Icons.Outlined.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.padding(top = 28.dp).size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            if (ready && row != null) Icon(
-                if (row.inherited) Icons.AutoMirrored.Outlined.KeyboardArrowRight else Icons.Outlined.Edit,
-                contentDescription = null,
-                modifier = Modifier.padding(top = 28.dp).size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

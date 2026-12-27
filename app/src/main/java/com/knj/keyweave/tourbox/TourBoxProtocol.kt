@@ -94,6 +94,11 @@ internal object TourBoxProtocol {
             (21..23).any { reply[it] != 0.toByte() } &&
             reply[24] == 0.toByte() && reply[25] == 0.toByte()
 
+    fun decodeBleNotification(value: ByteArray): List<TourBoxControlEvent>? {
+        if (value.isEmpty() || value.any { (it.toInt() and 0x7F) !in controlsByCode }) return null
+        return decodeNotification(value)
+    }
+
     fun decodeNotification(value: ByteArray, length: Int = value.size): List<TourBoxControlEvent> = buildList {
         // Each byte is independent. Bit 7 marks a button release or a rotary stop.
         for (index in 0 until length) {

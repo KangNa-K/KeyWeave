@@ -123,9 +123,64 @@ private val q37VerticalRight = listOf(
     Callout(7, dy = -13f), Callout(8, dy = -13f), Callout(10, dx = 12f), Callout(6, dy = -13f),
 )
 
+// Paired rails face inward. Route the upper buttons through the gaps between
+// the sticks and face buttons, and the lower ones below Capture and Home.
+private val joyConLeft = listOf(
+    Callout(11), Callout(9), Callout(13, dx = -15f),
+    Callout(17, dx = -10f), Callout(19, dx = -12f), Callout(15, dx = -13f, dy = 12f),
+    Callout(18, dx = -10f), Callout(20, dy = 12f, lane = 230f), Callout(27, dy = 30f, lane = 246f),
+    Callout(1, dx = -21f), Callout(3, dx = -21f), Callout(2, dx = -21f),
+    Callout(4, dy = 21f, lane = 399f), Callout(26, dx = -16f), Callout(28, lane = 464f),
+)
+private val joyConRight = listOf(
+    Callout(12), Callout(10), Callout(14, dx = 15f),
+    Callout(7, dx = 21f), Callout(5, dx = 21f), Callout(6, dx = 21f), Callout(8, dy = 21f, lane = 246f),
+    Callout(30, dy = 30f, lane = 260f),
+    Callout(21, dx = 10f), Callout(24, dx = 12f), Callout(25, dx = 13f, dy = 12f),
+    Callout(22, dx = 10f), Callout(23, dy = 12f, lane = 388f), Callout(16, dx = 20f), Callout(29, lane = 464f),
+)
+private val joyConLeftSingle = listOf(
+    Callout(9), Callout(17, dx = -10f), Callout(19, dx = -12f), Callout(15, dx = -13f, dy = 12f), Callout(18, dx = -10f),
+    Callout(1, dx = -21f), Callout(3, dx = -21f), Callout(2, dx = -21f),
+) to listOf(
+    Callout(11), Callout(13, dx = 15f, lane = 102f), Callout(20, dx = 12f, lane = 112f),
+    Callout(27, dx = 4f), Callout(4, dx = 21f), Callout(26, dx = 16f, lane = 366f), Callout(28, dx = 4f),
+)
+private val joyConRightSingle = listOf(
+    Callout(12), Callout(14, dx = -15f, lane = 102f), Callout(8, dx = -21f, lane = 112f),
+    Callout(30, dx = -4f), Callout(23, dx = -12f), Callout(16, dx = -20f, lane = 366f), Callout(29, dx = -4f),
+) to listOf(
+    Callout(10), Callout(7, dx = 21f), Callout(5, dx = 21f), Callout(6, dx = 21f),
+    Callout(21, dx = 10f), Callout(24, dx = 12f), Callout(25, dx = 13f, dy = 12f), Callout(22, dx = 10f),
+)
+// With the shoulders pointing right, each rail runs horizontally. Its ends
+// lead to opposite columns, keeping both routes clear of the controller face.
+private val joyConLeftVertical = listOf(
+    Callout(18, dy = 12f, lane = -89f), Callout(1, dx = -21f, lane = -73f),
+    // Leave the printed character between the two pairs of leaders when rotated.
+    Callout(3, dx = -15f, dy = 15f, lane = -19f), Callout(2, dx = -15f, dy = 15f, lane = -54f),
+    Callout(26, dx = 16f, lane = 30f), Callout(4, dx = 15f, dy = 15f, lane = 33f),
+    Callout(28, dy = 42f),
+) to listOf(
+    Callout(9, dx = -10f, dy = 8f), Callout(19, dy = -12f), Callout(15, dx = -15f), Callout(17, dy = -12f),
+    Callout(20, dy = -12f), Callout(11, dx = -12f), Callout(13, dy = -5f, lane = 26f), Callout(27, dy = -42f),
+)
+private val joyConRightVertical = listOf(
+    Callout(29, dy = 42f),
+    // Pass the stick leaders outside Home and the C key on Joy-Con 2.
+    Callout(21, dx = -10f, lane = -76f), Callout(23, dy = 12f, lane = -27f),
+    Callout(16, dx = 14f, dy = 14f, lane = 22f),
+    Callout(22, dy = 12f), Callout(25, dx = 15f), Callout(24, dy = 12f), Callout(6, dy = 21f, lane = 80f),
+) to listOf(
+    Callout(30, dy = -42f),
+    Callout(14, dx = -12f, lane = -26f), Callout(12, dx = 7f), Callout(8, dx = 12f, dy = -17f),
+    Callout(7, dy = -21f), Callout(10), Callout(5, dx = 15f, dy = -15f),
+)
+
 private val padSections = listOf(
     "方向键" to 1..4, "按键" to 5..8, "肩键" to 9..12, "功能键" to 13..16,
     "左摇杆方向" to 17..20, "右摇杆方向" to 21..24, "其他功能键" to 25..26,
+    "侧键" to 27..30,
 )
 
 internal fun LazyListScope.padBindingRows(
@@ -144,7 +199,7 @@ internal fun LazyListScope.padBindingRows(
         item { SupportingText("没有空键") }
     }
     for ((section, range) in padSections) {
-        val slots = range.filter { it <= diagram.keys.size && it in bindings && (!onlyEmpty || it !in previews) }
+        val slots = range.filter { it in diagram.keysBySlot && it in bindings && (!onlyEmpty || it !in previews) }
         if (slots.isEmpty()) continue
         item { BindingSection(if (diagram == DeviceDiagram.Q36Pro && range.first == 1) "摇杆方向" else section) }
         items(slots, key = { it }) { slot ->
@@ -214,6 +269,11 @@ internal fun PadBindingDiagram(
     val heatMode = usageCounts != null || heatLevels.isNotEmpty()
     val rotation = diagram.rotation()
     val (left, right) = when {
+        diagram is DeviceDiagram.JoyCon && !diagram.hasRight -> if (rotation.vertical) joyConLeftVertical else joyConLeftSingle
+        diagram is DeviceDiagram.JoyCon && !diagram.hasLeft -> if (rotation.vertical) joyConRightVertical else joyConRightSingle
+        diagram is DeviceDiagram.JoyCon && rotation.vertical ->
+            (joyConLeftVertical.first + joyConRightVertical.first) to (joyConLeftVertical.second + joyConRightVertical.second)
+        diagram is DeviceDiagram.JoyCon -> joyConLeft to joyConRight
         diagram == DeviceDiagram.Q37Pro && rotation.vertical -> q37VerticalLeft to q37VerticalRight
         diagram == DeviceDiagram.Q37Pro -> q37Left to q37Right
         rotation.vertical && micro -> microVerticalLeft to microVerticalRight
@@ -224,13 +284,24 @@ internal fun PadBindingDiagram(
     val reversed = rotation == PadRotation.Inverted || rotation == PadRotation.Left
     val leftKeys = if (reversed) right.asReversed() else left
     val rightKeys = if (reversed) left.asReversed() else right
+    val orderedLeftKeys = if (diagram is DeviceDiagram.JoyCon) {
+        leftKeys.sortedBy { callout ->
+            rotation.rotate(diagram.keysBySlot.getValue(callout.slot).center + callout.offset - diagram.viewport().center).y
+        }
+    } else leftKeys
+    val orderedRightKeys = if (diagram is DeviceDiagram.JoyCon) {
+        rightKeys.sortedBy { callout ->
+            rotation.rotate(diagram.keysBySlot.getValue(callout.slot).center + callout.offset - diagram.viewport().center).y
+        }
+    } else rightKeys
+    val rowCount = maxOf(orderedLeftKeys.size, orderedRightKeys.size)
     val leaders = rememberDiagramLeaders(selected != null || pressed.isNotEmpty())
     val filterEmpty = onlyEmpty && !heatMode
     val emptySlots = if (filterEmpty) controls - actions.keys else emptySet()
     val density = LocalDensity.current
     val fontScale = density.fontScale.coerceAtLeast(1f)
     val rowHeight = with(density) {
-        val pixels = viewportHeight.roundToPx() / leftKeys.size
+        val pixels = viewportHeight.roundToPx() / rowCount
         pixels.coerceIn((48.dp * fontScale).roundToPx(), (60.dp * fontScale).roundToPx()).toDp()
     }
     fun highlighted(slot: Int) = slot == selected || slot in pressed
@@ -277,22 +348,31 @@ internal fun PadBindingDiagram(
 
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         // Keep the leader lines continuous while the detail pane changes the available width.
-        val gap = ((maxWidth - 720.dp) * .225f + 18.dp).coerceIn(18.dp, 36.dp)
+        val gap = if (diagram is DeviceDiagram.JoyCon) (maxWidth * .075f).coerceIn(24.dp, 80.dp)
+            else ((maxWidth - 720.dp) * .225f + 18.dp).coerceIn(18.dp, 36.dp)
         val labelWidth = (maxWidth * .22f).coerceIn(136.dp * fontScale, 220.dp * fontScale)
-        val ratio = rotation.ratio(microViewport)
-        val imageWidth = minOf(maxWidth - (gap + labelWidth) * 2, rowHeight * leftKeys.size * ratio, rowHeight * 10, 600.dp)
-        if (imageWidth < (if (rotation.vertical) 180.dp else 240.dp)) {
+        val viewport = diagram.viewport(showShoulderLabels = false)
+        val ratio = rotation.ratio(viewport)
+        val imageWidth = minOf(maxWidth - (gap + labelWidth) * 2, rowHeight * rowCount * ratio, rowHeight * 10, 600.dp)
+        val minimumWidth = when {
+            ratio < .5f -> 96.dp
+            rotation.vertical -> 180.dp
+            else -> 240.dp
+        }
+        if (imageWidth < minimumWidth) {
             val singleColumn = maxWidth < 252.dp * fontScale
+            val maxImageWidth = if (diagram is DeviceDiagram.JoyCon) minOf(420.dp, 420.dp * ratio)
+                else if (rotation.vertical) 280.dp else 420.dp
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 PadDeviceDiagram(diagram, selected, actions.keys, pressed, onSelect,
-                    Modifier.widthIn(max = if (rotation.vertical) 280.dp else 420.dp), enabled = enabled, intro = intro, rotation = rotation,
+                    Modifier.widthIn(max = maxImageWidth), enabled = enabled, intro = intro, rotation = rotation,
                     highlightedKeys = emptySlots, heatLevels = heatLevels, heatMode = heatMode)
                 if (singleColumn) {
-                    Labels(leftKeys + rightKeys, Modifier.fillMaxWidth())
+                    Labels(orderedLeftKeys + orderedRightKeys, Modifier.fillMaxWidth())
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Labels(leftKeys, Modifier.weight(1f))
-                        Labels(rightKeys, Modifier.weight(1f))
+                        Labels(orderedLeftKeys, Modifier.weight(1f))
+                        Labels(orderedRightKeys, Modifier.weight(1f))
                     }
                 }
             }
@@ -300,30 +380,37 @@ internal fun PadBindingDiagram(
         }
 
         val width = imageWidth + (labelWidth + gap) * 2
-        Box(Modifier.width(width).height(rowHeight * leftKeys.size).drawWithCache {
-            val unit = imageWidth.toPx() / (if (rotation.vertical) microViewport.height else microViewport.width)
-            fun project(point: Offset) = size.center + rotation.rotate(point - microViewport.center) * unit
+        Box(Modifier.width(width).height(rowHeight * rowCount).drawWithCache {
+            val unit = imageWidth.toPx() / (if (rotation.vertical) viewport.height else viewport.width)
+            fun project(point: Offset) = size.center + rotation.rotate(point - viewport.center) * unit
             val trace = if (intro == null) null else LeaderTrace()
             fun routes(column: List<Callout>, left: Boolean) = column.mapIndexed { row, callout ->
-                val anchor = project(diagram.keys[callout.slot - 1].center + callout.offset)
-                val laneY = callout.lane?.let { lane ->
-                    project(if (rotation.vertical) Offset(lane, 0f) else Offset(0f, lane)).y
+                val anchor = project(diagram.keysBySlot.getValue(callout.slot).center + callout.offset)
+                val laneY = if (diagram is DeviceDiagram.JoyCon) anchor.y else callout.lane?.let { lane ->
+                    val point = if (rotation.vertical) Offset(lane, 0f) else Offset(0f, lane)
+                    project(point).y
                 } ?: anchor.y
                 val labelX = if (left) labelWidth.toPx() else size.width - labelWidth.toPx()
-                val labelY = rowHeight.toPx() * (row + .5f)
+                val labelY = rowHeight.toPx() * (row + .5f + (rowCount - column.size) / 2f)
                 val gutter = gap.toPx() * if (left) 1f else -1f
                 val middle = column.lastIndex / 2f
                 val bendX = labelX + gutter * (.26f + .49f * kotlin.math.abs(row - middle) / middle)
                 val path = Path().apply {
                     moveTo(anchor.x, anchor.y)
                     lineTo(anchor.x, laneY)
-                    lineTo(bendX, laneY)
-                    lineTo(bendX - gutter * .12f, labelY)
+                    if (diagram is DeviceDiagram.JoyCon) {
+                        val trunkX = labelX + gutter
+                        lineTo(trunkX, laneY)
+                        lineTo(trunkX, labelY)
+                    } else {
+                        lineTo(bendX, laneY)
+                        lineTo(bendX - gutter * .12f, labelY)
+                    }
                     lineTo(labelX, labelY)
                 }
                 Triple(callout, path, anchor)
             }
-            val lines = (routes(leftKeys, true) + routes(rightKeys, false)).sortedBy { highlighted(it.first.slot) }
+            val lines = (routes(orderedLeftKeys, true) + routes(orderedRightKeys, false)).sortedBy { highlighted(it.first.slot) }
             onDrawWithContent {
                 drawContent()
                 val frame = intro?.frame
@@ -340,8 +427,8 @@ internal fun PadBindingDiagram(
                 Modifier.align(Alignment.Center).width(imageWidth).testTag("${diagram.key}Device"), showShoulderLabels = false,
                 enabled = enabled, intro = intro, rotation = rotation,
                 highlightedKeys = emptySlots, heatLevels = heatLevels, heatMode = heatMode)
-            Labels(leftKeys, Modifier.align(AbsoluteAlignment.CenterLeft).width(labelWidth))
-            Labels(rightKeys, Modifier.align(AbsoluteAlignment.CenterRight).width(labelWidth))
+            Labels(orderedLeftKeys, Modifier.align(AbsoluteAlignment.CenterLeft).width(labelWidth))
+            Labels(orderedRightKeys, Modifier.align(AbsoluteAlignment.CenterRight).width(labelWidth))
         }
     }
 }

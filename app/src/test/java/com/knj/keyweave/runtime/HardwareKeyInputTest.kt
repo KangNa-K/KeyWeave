@@ -15,6 +15,7 @@ import com.knj.keyweave.model.normalized
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HardwareKeyInputTest {
@@ -27,6 +28,16 @@ class HardwareKeyInputTest {
         assertNotEquals(InputControl.Key(first).normalized(), InputControl.Key(second).normalized())
         assertEquals(KeyEvent.KEYCODE_BUTTON_A, hardwareKeyCode(KeyEvent.KEYCODE_BUTTON_A, 0x130, InputDevice.SOURCE_GAMEPAD))
         assertEquals(KeyEvent.KEYCODE_UNKNOWN, hardwareKeyCode(KeyEvent.KEYCODE_UNKNOWN, 0x130, InputDevice.SOURCE_KEYBOARD))
+    }
+
+    @Test
+    fun unknownJoyConKeyEventsUseTheirScanCodeAsTheGyroButtonCode() {
+        val scanCode = 547
+        assertTrue(isHardwareKeySource(InputDevice.SOURCE_JOYSTICK))
+        val keyCode = hardwareKeyCode(KeyEvent.KEYCODE_UNKNOWN, scanCode, InputDevice.SOURCE_JOYSTICK)
+
+        assertEquals(scanCode, gamepadScanCode(keyCode))
+        assertTrue(com.knj.keyweave.model.isGyroButtonKeyCode(keyCode))
     }
 
     @Test

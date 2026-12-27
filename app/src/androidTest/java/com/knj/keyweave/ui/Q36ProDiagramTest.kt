@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import android.view.KeyEvent
 import androidx.compose.ui.unit.dp
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.HidSettings
@@ -186,6 +187,37 @@ class Q36ProDiagramTest {
             press.value = press.value?.copy(sequence = 2)
         }
         compose.runOnIdle { assertEquals(device.padEntry(slotKey(15)).id, selected.single()) }
+    }
+
+    @Test fun joyConPhysicalPressOpensItsSideBindingAndKeepsItAfterRelease() {
+        val joyCon = DeviceIdentity("joycon", "Nintendo Switch Left Joy-Con", Transport.HID)
+        val key = InputControl.Key(KeyEvent.KEYCODE_DPAD_RIGHT, 547)
+        val settings = HidSettings(bindings = listOf(PhysicalControl(4, key)))
+        val selected = mutableStateOf<String?>(null)
+        val recentInput = mutableStateOf<UiHidSignal?>(null)
+        val recentPress = mutableStateOf<UiHidSignal?>(null)
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                MappingOverview(
+                    entries = emptyList(), devices = mapOf(joyCon.id to joyCon), selectedId = selected.value,
+                    ready = true, captureReady = true, capturing = false, pad = joyCon,
+                    settings = settings, recentInput = recentInput.value, recentPress = recentPress.value,
+                    onSelect = { selected.value = it }, onCapture = {}, onBinding = { _, _, _ -> },
+                )
+            }
+        }
+
+        val down = UiHidSignal(joyCon.id, key, down = true, repeat = false, sequence = 1)
+        compose.runOnIdle {
+            recentInput.value = down
+            recentPress.value = down
+        }
+        compose.onNodeWithContentDescription("返回映射总览").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(joyCon.padEntry(key).id, selected.value) }
+
+        compose.runOnIdle { recentInput.value = down.copy(down = false, heldKeys = emptySet(), sequence = 2) }
+        compose.onNodeWithContentDescription("返回映射总览").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(joyCon.padEntry(key).id, selected.value) }
     }
 
     @Test fun calibratedStickClickHighlightsAndOpensItsBinding() {

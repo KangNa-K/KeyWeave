@@ -243,19 +243,22 @@ internal class GyroMotion(
         gravityZ += (normalizedZ - gravityZ) * smoothing
     }
 
-    fun wheel(x: Float, y: Float, z: Float, timestamp: Long): GyroWheelTarget {
-        if (!x.isFinite() || !y.isFinite() || !z.isFinite() || timestamp <= 0L ||
-            lastTimestamp != 0L && timestamp <= lastTimestamp
-        ) return selection
+    fun tilt(x: Float, y: Float, z: Float, timestamp: Long): Pair<Float, Float>? {
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite() || timestamp <= lastTimestamp) return null
         if (firstTimestamp == 0L) firstTimestamp = timestamp
         integrate(x, y, z, timestamp)
         fuseGravity()
+        return if (timestamp - firstTimestamp < 80_000_000L) 0f to 0f else roll to pitch
+    }
+
+    fun wheel(
+        x: Float, y: Float, z: Float, timestamp: Long,
+        toScreen: ((Float, Float) -> Pair<Float, Float>)? = null,
+    ): GyroWheelTarget {
+        val angles = tilt(x, y, z, timestamp) ?: return selection
+        val (horizontal, vertical) = toScreen?.invoke(angles.first, angles.second) ?: angles
         updateGroup()
-        if (timestamp - firstTimestamp < 80_000_000L) {
-            selection = WheelSelection(group, centered = true)
-        } else {
-            selection = pointer.update(roll, pitch, group)
-        }
+        selection = pointer.update(horizontal, vertical, group)
         return selection
     }
 
@@ -312,10 +315,14 @@ internal class GyroMotion(
 
     private fun fuseGravity() {
         if (!gravityReady) return
-        val correctionX = kotlin.math.asin((gravityX - baselineGravityX).coerceIn(-1f, 1f))
-        val correctionY = kotlin.math.asin((gravityY - baselineGravityY).coerceIn(-1f, 1f))
-        pitch = pitch * .97f + correctionX * .03f
-        roll = roll * .97f + correctionY * .03f
+        // Gravity rotates in the plane perpendicular to the rotation axis.
+        // Use its cross product with the opening posture in controller coordinates.
+        val sinPitch = gravityY * baselineGravityZ - gravityZ * baselineGravityY
+        val sinRoll = gravityZ * baselineGravityX - gravityX * baselineGravityZ
+        val correctionX = kotlin.math.asin(sinPitch.coerceIn(-1f, 1f)) * sensitivity
+        val correctionY = kotlin.math.asin(sinRoll.coerceIn(-1f, 1f)) * sensitivity
+        pitch += (correctionX - pitch) * .03f * (1f - baselineGravityX * baselineGravityX)
+        roll += (correctionY - roll) * .03f * (1f - baselineGravityY * baselineGravityY)
     }
 
     private fun deadZoned(value: Float) = if (abs(value) < deadZone) 0f else value

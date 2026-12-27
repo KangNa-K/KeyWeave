@@ -23,6 +23,7 @@ internal data class StickInputCapability(
     val absoluteAxisCodes: List<Int> = listOf(0, 1),
     val relativeAxes: Boolean = false,
     val additionalAbsolutePairs: List<StickAxisPair> = emptyList(),
+    val keyCodes: Set<Int> = emptySet(),
 )
 
 internal data class StickAxisPair(val axes: List<StickAxisInfo>, val codes: List<Int>)
@@ -80,6 +81,7 @@ private fun additionalAbsoluteSticks(
 /** Reads either a conventional ABS_X/ABS_Y stick or a relative REL_X/REL_Y stick. */
 internal fun readStickInputCapability(reader: BufferedReader): StickInputCapability? {
     val axes = mutableMapOf<Int, StickAxisInfo>()
+    val keys = mutableSetOf<Int>()
     var relativeX = false
     var relativeY = false
     var type: String? = null
@@ -96,6 +98,7 @@ internal fun readStickInputCapability(reader: BufferedReader): StickInputCapabil
                     absoluteAxes = absolute.first,
                     absoluteAxisCodes = absolute.second,
                     additionalAbsolutePairs = additionalAbsoluteSticks(axes, absolute.second),
+                    keyCodes = keys,
                 )
             }
             if (relative) {
@@ -112,6 +115,17 @@ internal fun readStickInputCapability(reader: BufferedReader): StickInputCapabil
         val section = stickCapabilitySection.matchEntire(line)?.groupValues
         if (section != null) type = section[1]
         val codes = section?.get(2) ?: line
+        if (type == "0001") {
+            codes.split(stickWhitespace).mapNotNullTo(keys) {
+                when (it) {
+                    "BTN_TL" -> 310
+                    "BTN_TR" -> 311
+                    "BTN_TL2" -> 312
+                    "BTN_TR2" -> 313
+                    else -> it.toIntOrNull(16)
+                }
+            }
+        }
         if (type == "0002") {
             // getevent -p uses symbolic names on some Android builds and
             // numeric evdev codes on others. Q36 K reports the latter.
@@ -164,6 +178,7 @@ internal class StickFrames(
     private val emit: (String) -> Unit,
     private val axisCodes: List<Int> = listOf(0, 1),
     additionalPairs: List<StickAxisPair> = emptyList(),
+    private val onPair: ((right: Boolean, x: Float, y: Float) -> Unit)? = null,
 ) {
     init {
         require(axes.size == 2 && axes.all { it.valid } && axisCodes.size == 2 && axisCodes.distinct().size == 2)
@@ -197,8 +212,15 @@ internal class StickFrames(
         if (type == 0 && code == 0) {
             if (pending) {
                 pending = false
-                val selected = strongestPair()
-                emit("STICK:${selected.axes[0].normalize(selected.values[0])}:${selected.axes[1].normalize(selected.values[1])}")
+                if (onPair != null) {
+                    for (state in states) {
+                        onPair(state.codes[0] == 3, state.axes[0].normalize(state.values[0]),
+                            state.axes[1].normalize(state.values[1]))
+                    }
+                } else {
+                    val (x, y) = initialSample()
+                    emit("STICK:$x:$y")
+                }
             }
         } else if (type == 3) {
             val state = states.firstOrNull { code in it.codes } ?: return true

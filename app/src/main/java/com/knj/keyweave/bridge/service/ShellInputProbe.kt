@@ -1,12 +1,41 @@
 package com.knj.keyweave.bridge.service
 
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.isMicro
+import com.knj.keyweave.model.JoyConDirections
+import com.knj.keyweave.model.isLeftJoyCon
+import com.knj.keyweave.model.isRightJoyCon
+import com.knj.keyweave.model.joyConLayout
 import java.io.BufferedReader
 import java.io.Closeable
+import java.io.File
 import java.util.Timer
 import kotlin.concurrent.schedule
 import kotlin.concurrent.thread
+
+// Reading a class symlink does not require traversing the whole HID device tree.
+internal fun sysfsClassTarget(node: File): String? {
+    val link = runCatching { Os.readlink(node.path) }.getOrNull() ?: return null
+    return when {
+        link.startsWith("../../devices/") -> "/sys/" + link.removePrefix("../../")
+        link.startsWith("/sys/devices/") -> link
+        else -> null
+    }
+}
+
+private fun inputEventLinks(): Map<String, String> {
+    val events = File("/sys/class/input").listFiles() ?: return emptyMap()
+    return buildMap {
+        for (event in events) {
+            if (!event.name.startsWith("event")) continue
+            val link = sysfsClassTarget(event) ?: continue
+            put(event.name, link)
+        }
+    }
+}
 
 internal class ShellInputProbe(
     private val device: DeviceIdentity,
@@ -15,8 +44,11 @@ internal class ShellInputProbe(
     private val wheelsOnly: Boolean = false,
     private val gyroOnly: Boolean = false,
     private val stickOnly: Boolean = false,
+    private val inputLinks: () -> Map<String, String> = ::inputEventLinks,
     private val launch: (List<String>) -> Process = { ProcessBuilder(it).redirectErrorStream(true).start() },
 ) : Closeable {
+    private val joyCon = if (wheelsOnly) device.joyConLayout() else null
+    private val readStick = stickOnly || joyCon != null
     private val processes = mutableSetOf<Process>()
     private var started = false
     @Volatile private var closed = false
@@ -32,6 +64,7 @@ internal class ShellInputProbe(
             var stickAxes: List<StickAxisInfo>? = null
             var stickAxisCodes = listOf(0, 1)
             var additionalStickPairs = emptyList<StickAxisPair>()
+            var rails: JoyConRails? = null
             var relativeStick = false
             var reason = "无法唯一确认外接设备的输入节点"
             var handedOff = false
@@ -39,9 +72,31 @@ internal class ShellInputProbe(
                 val startup = timeout.schedule(6000L) { finish("读取输入设备超时") }
                 val target = discover() ?: return@thread
                 val nodes = when {
+                    joyCon != null -> target.nodes.filter { it.isStickCandidate }
                     stickOnly -> target.nodes.filter { it.isStickCandidate || it.isQ36RelativeStickCandidate }
                     gyroOnly -> target.nodes.filter { it.isMotionSensor }
                     else -> target.nodes
+                }
+                if (gyroOnly && nodes.isEmpty() && device.joyConLayout() != null) {
+                    reason = "未找到 Joy-Con 体感节点，无法确认手柄的 HID 路径"
+                    val instance = target.joyConSysfsPath ?: return@thread
+                    reason = "未找到独立体感节点，系统也未开放这只 Joy-Con 的 HID 报告"
+                    val raw = try {
+                        JoyConHidReader.open(instance) ?: return@thread
+                    } catch (error: ErrnoException) {
+                        if (error.errno == OsConstants.EACCES || error.errno == OsConstants.EPERM) {
+                            reason = "Joy-Con 体感不可用：系统未提供陀螺仪，且拒绝读取手柄原始数据"
+                        }
+                        return@thread
+                    }
+                    reason = "Joy-Con 连接已变化，请重新连接后再试"
+                    raw.use {
+                        if (discover() != target || closed || !raw.matches(instance)) return@thread
+                        if (!startup.cancel()) return@thread
+                        timeout.cancel()
+                        reason = raw.read(device.productId == 0x2007, { closed }, ::emit)
+                    }
+                    return@thread
                 }
                 if (gyroOnly && nodes.size != 1) {
                     reason = if (nodes.isEmpty()) "当前连接模式未提供可读取的手柄陀螺仪"
@@ -51,11 +106,11 @@ internal class ShellInputProbe(
                 reason = "无法核实输入节点，诊断已停止"
                 val selectedNodes = mutableListOf<HidProbeNode>()
                 for (node in nodes) {
-                    val process = spawn(node.command(gyroOnly, stickOnly))
+                    val process = spawn(node.command(gyroOnly, readStick))
                     val reader = process.inputStream.bufferedReader()
                     readers.add(reader)
                     if (!node.matchesHeader(reader)) return@thread
-                    if (stickOnly) {
+                    if (readStick) {
                         val capability = readStickInputCapability(reader)
                         if (capability?.absoluteAxes != null) {
                             if (stickAxes != null || relativeStick) {
@@ -65,6 +120,12 @@ internal class ShellInputProbe(
                             stickAxes = capability.absoluteAxes
                             stickAxisCodes = capability.absoluteAxisCodes
                             additionalStickPairs = capability.additionalAbsolutePairs
+                            if (joyCon != null && device.vendorId == 0x057e && device.productId in 0x2006..0x2007 &&
+                                node.bus == "0005" && node.device.id == device.id && node.name == device.name &&
+                                target.nodes.size == 1 && capability.keyCodes.isNotEmpty()
+                            ) {
+                                rails = JoyConRails(joyCon.isRightJoyCon, capability.keyCodes)
+                            }
                         } else if (node.isQ36RelativeStickCandidate && capability?.relativeAxes == true &&
                             stickAxes == null && !relativeStick
                         ) {
@@ -87,7 +148,7 @@ internal class ShellInputProbe(
                     }
                     selectedNodes.add(node)
                 }
-                if (stickOnly && stickAxes == null && !relativeStick) {
+                if (readStick && stickAxes == null && !relativeStick) {
                     reason = "当前连接模式未提供参数有效的手柄摇杆 X/Y 轴"
                     return@thread
                 }
@@ -99,7 +160,10 @@ internal class ShellInputProbe(
                 timeout.cancel()
                 val paths = selectedNodes.joinToString { it.path }
                 if (!gyroOnly && !stickOnly) {
-                    if (wheelsOnly && device.isMicro) emit("MICRO:READY")
+                    if (joyCon != null) {
+                        emit("JOY:READY")
+                        rails?.let { startRails(target.joyConSysfsPath, it) }
+                    } else if (wheelsOnly && device.isMicro) emit("MICRO:READY")
                     else emit("已连接 $paths，请操作所选设备")
                 }
                 for ((index, reader) in readers.withIndex()) {
@@ -126,6 +190,26 @@ internal class ShellInputProbe(
         }
     }
 
+    private fun startRails(instance: String?, rails: JoyConRails) {
+        if (rails.missing.isEmpty()) return
+        if (instance == null) {
+            emit("RAIL:UNAVAILABLE:${rails.missing}")
+            return
+        }
+        thread(name = "keyweave-joycon-rails", isDaemon = true) {
+            var status = "UNAVAILABLE"
+            try {
+                JoyConHidReader.readRails(instance, rails, { closed }, ::emit)
+            } catch (error: ErrnoException) {
+                if (error.errno == OsConstants.EACCES || error.errno == OsConstants.EPERM) status = "DENIED"
+            } catch (_: Exception) {
+                // Loss of raw access must not stop the verified stick stream.
+            } finally {
+                emit("RAIL:$status:${rails.missing}")
+            }
+        }
+    }
+
     private fun readEvents(
         reader: BufferedReader,
         prefix: String,
@@ -140,7 +224,18 @@ internal class ShellInputProbe(
             reader.use {
                 val micro = if (wheelsOnly && device.isMicro) MicroFrames(::emit) else null
                 val wheels = if (wheelsOnly) WheelFrames(::emit) else null
-                val stick = stickAxes?.let { StickFrames(it, ::emit, stickAxisCodes, additionalStickPairs) }
+                val directions = JoyConDirections()
+                val onPair: ((Boolean, Float, Float) -> Unit)? = joyCon?.let { layout ->
+                    { right, x, y ->
+                        val useRight = layout.isRightJoyCon || (!layout.isLeftJoyCon && right)
+                        if (additionalStickPairs.isEmpty() || right == useRight) {
+                            directions.update(useRight, x, y) { slot, down ->
+                                emit("JOY:$slot:${if (down) 1 else 0}")
+                            }
+                        }
+                    }
+                }
+                val stick = stickAxes?.let { StickFrames(it, ::emit, stickAxisCodes, additionalStickPairs, onPair) }
                 val relative = relativeStick.takeIf { it }?.let { RelativeStickFrames(::emit) }
                 var gyroReady = false
                 val gyro = gyroAxes?.let { axes ->
@@ -153,7 +248,7 @@ internal class ShellInputProbe(
                     }
                 }
                 var lastMotion = 0L
-                if (stickAxes != null) {
+                if (stickOnly && stickAxes != null) {
                     val initial = stick!!.initialSample()
                     emit("STICK_INITIAL:${initial.first}:${initial.second}")
                 } else if (relativeStick) {
@@ -164,6 +259,7 @@ internal class ShellInputProbe(
                 while (!closed) {
                     val line = reader.readLine() ?: break
                     if (stick != null || relative != null) {
+                        wheels?.accept(line)
                         val accepted = stick?.accept(line) ?: relative!!.accept(line)
                         if (!accepted) {
                             reason = "摇杆事件同步丢失，请重新连接"
@@ -207,14 +303,18 @@ internal class ShellInputProbe(
     private fun discover(): HidProbeTarget? {
         val dump = spawn(listOf("/system/bin/dumpsys", "input"))
         val target = dump.inputStream.bufferedReader().use { reader ->
-            val result = HidProbeTarget.resolve(reader.lineSequence(), device)
+            val result = HidProbeTarget.resolve(reader.lineSequence(), device, gyroOnly)
             // Drain the rest without retaining the dispatcher dump.
             while (reader.readLine() != null) continue
             result
         }
         val status = dump.waitFor()
         synchronized(this) { processes.remove(dump) }
-        return target.takeIf { status == 0 }
+        if (status != 0 || target == null) return null
+        if (gyroOnly && device.joyConLayout() != null && target.nodes.none { it.isMotionSensor }) {
+            return target.withJoyConInputLinks(device, inputLinks())
+        }
+        return target
     }
 
     @Synchronized

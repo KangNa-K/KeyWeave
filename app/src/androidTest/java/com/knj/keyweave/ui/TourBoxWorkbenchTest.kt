@@ -62,7 +62,7 @@ class TourBoxWorkbenchTest {
         compose.onNodeWithText("系统 TourBox 键盘 · 已识别", substring = true).assertExists()
         compose.onNodeWithText("GATT · 未就绪", substring = true).assertExists()
         compose.onNodeWithText("连接异常（133）", substring = true).assertExists()
-        compose.onNodeWithText("复制诊断").performClick()
+        compose.onNodeWithText("复制诊断与输入记录").performClick()
         compose.onNodeWithText("停止重连").performClick()
         compose.runOnIdle { assertEquals(UiDeviceAction.CANCEL_CONNECTION, action) }
     }

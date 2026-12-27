@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -95,7 +94,7 @@ internal fun CustomDeviceDiagram(
 ) {
     val ratio = template.aspectRatio
     val background = rememberCustomDeviceImage(template.backgroundAsset)
-    val colors = TourBoxDiagramModel.ELITE_PLUS.illustrationColors(isSystemInDarkTheme())
+    val colors = TourBoxDiagramModel.ELITE_PLUS.illustrationColors(isManagementDarkTheme())
     val preset = if (motion.enabled && ValueAnimator.areAnimatorsEnabled()) motion.preset
         else CustomDeviceMotionPreset.OFF
     // Release the full-width minimum so short, wide panes can fit the diagram by height.
@@ -239,6 +238,7 @@ private fun CustomControlFace(
     circleWidthFraction: Float,
     modifier: Modifier,
 ) {
+    val heatAccent = usageHeatAccent()
     val scheme = MaterialTheme.colorScheme
     val current by rememberUpdatedState(control)
     val select by rememberUpdatedState(onSelect)
@@ -319,7 +319,7 @@ private fun CustomControlFace(
     }
     val baseFill = if (control.kind == CustomControlKind.WHEEL) colors.wheel else colors.key
     val fill = when {
-        heatMode -> usageHeatFill(baseFill, scheme.primary, heatLevel)
+        heatMode -> usageHeatFill(baseFill, heatAccent, heatLevel)
         active -> scheme.primary
         chosen -> scheme.primaryContainer
         highlighted -> scheme.primaryContainer
@@ -328,7 +328,7 @@ private fun CustomControlFace(
     val outline = when {
         heatMode && chosen -> scheme.onSurface
         chosen || highlighted || active -> scheme.primary
-        heatLevel > 0f -> usageHeatFill(colors.ink, scheme.primary, heatLevel)
+        heatLevel > 0f -> usageHeatFill(colors.ink, heatAccent, heatLevel)
         else -> colors.ink
     }
     Box(modifier.graphicsLayer {

@@ -15,7 +15,7 @@ import com.knj.keyweave.model.Rule
 import com.knj.keyweave.model.SendMode
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
-import com.knj.keyweave.model.isQ36ProKMode
+import com.knj.keyweave.model.supportsMotionDial
 import com.knj.keyweave.model.plansFor
 import com.knj.keyweave.model.pendingTouches
 import java.io.InputStream
@@ -101,7 +101,7 @@ internal data class SharedPreset(
         menus.flatMap { it.pendingTouches }
 
     fun accepts(device: DeviceIdentity) = hid == (device.transport == Transport.HID) &&
-        (!rules.requiresQ36MotionDial() || device.isQ36ProKMode())
+        (!rules.requiresQ36MotionDial() || device.supportsMotionDial)
 
     fun touchLabels(label: (Trigger) -> String): List<String> = buildList {
         rules.forEach { rule ->

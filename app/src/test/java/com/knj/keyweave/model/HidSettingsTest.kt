@@ -229,4 +229,19 @@ class HidSettingsTest {
         assertEquals(gyro, ConfigStore.decode(encoded).hidSettings.getValue(pad.id).gyro)
         gyro.copy(legacyCanvasButtonCode = gyro.wheelButtonCode).validate()
     }
+
+    @Test fun gyroButtonAcceptsJoyConLinuxScanCodeKey() {
+        val joyConButton = 0x2000 + 305
+        assertEquals(305, com.knj.keyweave.runtime.gamepadScanCode(joyConButton))
+        GyroSettings(wheelButtonCode = joyConButton).validate()
+        assertThrows(IllegalArgumentException::class.java) {
+            GyroSettings(wheelButtonCode = slotKey(4).keyCode).validate()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            GyroSettings(wheelButtonCode = 0x3001).validate()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            GyroSettings(wheelButtonCode = slotKey(129).keyCode).validate()
+        }
+    }
 }

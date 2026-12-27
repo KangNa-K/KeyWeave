@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -244,9 +245,12 @@ private fun TourBoxBluetoothDiagnostics(state: UiState) {
         }
         if (!expanded) return@FlowRow
         TextButton(onClick = {
-            context.getSystemService(ClipboardManager::class.java)
-                ?.setPrimaryClip(ClipData.newPlainText("TourBox 蓝牙诊断", report))
-        }) { Text("复制诊断") }
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("TourBox 蓝牙诊断", report))
+                Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
+            }
+        }) { Text("复制诊断与输入记录") }
         TextButton(onClick = {
             try {
                 context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -255,7 +259,10 @@ private fun TourBoxBluetoothDiagnostics(state: UiState) {
             }
         }) { Text("打开蓝牙设置") }
     }
-    if (expanded) SupportingText(report)
+    if (expanded) {
+        SupportingText("先按一次实体按键，再复制诊断信息发送。")
+        SupportingText(report)
+    }
 }
 
 @Composable

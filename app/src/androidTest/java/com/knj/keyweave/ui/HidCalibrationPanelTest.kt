@@ -359,6 +359,7 @@ internal open class CalibrationHost(private val device: DeviceIdentity) : UiHost
     val observers = mutableMapOf<String, (String) -> Unit>()
     var apps = listOf(UiApp("com.paint", "绘画软件"), UiApp("com.sketch", "速写软件"))
     var usageRows = emptyList<com.knj.keyweave.model.UsageAggregate>()
+    var inputUsageRows = emptyList<com.knj.keyweave.model.InputUsageAggregate>()
     var writes = 0
 
     fun emit(id: String, key: InputControl.Key) {
@@ -401,4 +402,5 @@ internal open class CalibrationHost(private val device: DeviceIdentity) : UiHost
     override suspend fun clearUsageStats() = error("Unused")
     override suspend fun exportUsageStats() = error("Unused")
     override suspend fun queryUsageStats(filter: com.knj.keyweave.model.UsageFilter) = usageRows
+    override suspend fun queryInputUsageStats(filter: com.knj.keyweave.model.UsageFilter) = inputUsageRows
 }

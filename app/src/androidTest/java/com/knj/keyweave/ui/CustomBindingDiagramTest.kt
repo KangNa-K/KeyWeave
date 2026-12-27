@@ -38,6 +38,7 @@ import com.knj.keyweave.model.Rule as MappingRule
 import com.knj.keyweave.model.SystemAction
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
+import com.knj.keyweave.model.UsageLabelMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -163,17 +164,21 @@ class CustomBindingDiagramTest(private val width: Int, private val fontScale: Fl
         val selected = mutableStateOf<Pair<String, CustomSignalSlot>?>(null)
         compose.setContent {
             DeviceConfigurationOverride(configuration) {
-                MaterialTheme {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                        CustomBindingDiagram(
-                            template = heatTemplate, entries = emptyList(), motion = motion,
-                            recentInput = null, enabled = true,
-                            onCustomControl = { control, slot -> selected.value = control.id to slot },
-                            usageCounts = counts,
-                            heatLevels = heatTemplate.controls.associate { it.id to .5f },
-                            selectedControlId = selected.value?.first,
-                            selectedSlot = selected.value?.second,
-                        )
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalUsageLabelMode provides UsageLabelMode.COUNT,
+                ) {
+                    MaterialTheme {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            CustomBindingDiagram(
+                                template = heatTemplate, entries = emptyList(), motion = motion,
+                                recentInput = null, enabled = true,
+                                onCustomControl = { control, slot -> selected.value = control.id to slot },
+                                usageCounts = counts,
+                                heatLevels = heatTemplate.controls.associate { it.id to .5f },
+                                selectedControlId = selected.value?.first,
+                                selectedSlot = selected.value?.second,
+                            )
+                        }
                     }
                 }
             }

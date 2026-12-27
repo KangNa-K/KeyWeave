@@ -8,7 +8,9 @@ import androidx.compose.runtime.saveable.Saver
 import com.knj.keyweave.model.ActionMenu
 import com.knj.keyweave.model.ConfigValidation
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.HidSettings
 import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.InputUsageAggregate
 import com.knj.keyweave.model.KeyMode
 import com.knj.keyweave.model.MacroStep
 import com.knj.keyweave.model.MappingConfig
@@ -24,6 +26,8 @@ import com.knj.keyweave.model.TouchVariant
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
 import com.knj.keyweave.model.TriggerGesture
+import com.knj.keyweave.model.hidSlot
+import com.knj.keyweave.model.isGyroButtonKeyCode
 import com.knj.keyweave.model.supportsQ36MotionDial
 import com.knj.keyweave.runtime.gamepadScanCode
 import com.knj.keyweave.runtime.ruleAliases
@@ -43,7 +47,8 @@ internal const val MAX_STEP_WAIT = 5_000L
 @Serializable
 internal enum class ActionKind(val label: String) {
     KEYS("按键"), MACRO("键盘宏"), SYSTEM("系统动作"), TOUCH("触屏录制"),
-    WHEEL("环形工具轮"), MENU("自定义菜单"), PASS("原键透传"), Q36_MOTION_DIAL("体感旋钮")
+    Q36_MOTION_DIAL("体感旋钮"), WHEEL("环形工具轮"), GYRO_WHEEL("体感工具轮"),
+    MENU("自定义菜单"), PASS("原键透传")
 }
 
 @Serializable
@@ -173,14 +178,15 @@ internal data class MappingDraft(
     }
 
     fun supportsGesture(value: TriggerGesture): Boolean = when {
-        sendMode == SendMode.AB || kind == ActionKind.PASS || kind == ActionKind.Q36_MOTION_DIAL ->
+        sendMode == SendMode.AB || kind == ActionKind.PASS || kind == ActionKind.Q36_MOTION_DIAL ||
+            kind == ActionKind.GYRO_WHEEL ->
             value == TriggerGesture.PRESS
         rotary || sendMode == SendMode.RELEASE -> value != TriggerGesture.LONG_PRESS
         else -> true
     }
 
     fun supportsMode(mode: SendMode): Boolean = when {
-        kind == ActionKind.Q36_MOTION_DIAL -> mode == SendMode.STANDARD
+        kind == ActionKind.Q36_MOTION_DIAL || kind == ActionKind.GYRO_WHEEL -> mode == SendMode.STANDARD
         mode == SendMode.AB -> !rotary && gesture == TriggerGesture.PRESS && prefix == null && tourBoxPrefix == null
         mode == SendMode.RELEASE -> gesture != TriggerGesture.LONG_PRESS
         else -> true
@@ -196,6 +202,17 @@ internal data class MappingDraft(
         val directions = wheelControls.values.firstOrNull { direction in it } ?: return null
         val opposite = directions.single { it != direction }
         return trigger?.copy(control = InputControl.TourBox(opposite.code, rotary = true))
+    }
+
+    private fun gyroButtonCode(settings: HidSettings?): Int? {
+        val key = control as? InputControl.Key ?: return null
+        val slot = key.keyCode.hidSlot()
+        val code = if (slot == null) {
+            key.keyCode
+        } else {
+            settings?.bindings?.singleOrNull { it.slot == slot }?.signal?.keyCode ?: return null
+        }
+        return code.takeIf { it != 0 && isGyroButtonKeyCode(it) }
     }
     val positiveDirection: Boolean get() = when ((control as? InputControl.TourBox)?.knownControl()) {
         TourBoxControl.SCROLL_UP, TourBoxControl.KNOB_CW, TourBoxControl.DIAL_CW -> true
@@ -262,7 +279,17 @@ internal data class MappingDraft(
         val items = activeOutputs
         if (items.any { it.kind == ActionKind.Q36_MOTION_DIAL }) {
             val device = learnedDevice ?: config?.profiles?.find { it.id == profileId }?.devices?.find { it.id == deviceId }
-            if (!canUseQ36MotionDial(device)) return "体感旋钮仅支持 Q36 Pro K 档的实体单键或组合键按下与标准发送。"
+            if (!canUseQ36MotionDial(device)) return "体感旋钮支持 Joy-Con 和 Q36 Pro K 档，请使用按下触发和标准发送。"
+        }
+        if (items.any { it.kind == ActionKind.GYRO_WHEEL }) {
+            if (items.count { it.kind == ActionKind.GYRO_WHEEL } != 1) {
+                return "每个映射只能绑定一个体感工具轮。"
+            }
+            val hidSettings = config?.hidSettings?.get(deviceId)
+            if (gyroButtonCode(hidSettings) == null ||
+                prefix != null || tourBoxPrefix != null || gesture != TriggerGesture.PRESS ||
+                sendMode != SendMode.STANDARD
+            ) return "体感工具轮需要已校准的单个实体按键，并使用标准按下触发。"
         }
         if (!supportsMode(sendMode)) return if (sendMode == SendMode.AB) "AB 模式仅支持单个非旋转实体键按下。" else "抬起发送不支持长按。"
         if (sendMode != SendMode.STANDARD && paired != null) return "双向动作仅支持标准模式。"
@@ -283,7 +310,8 @@ internal data class MappingDraft(
     fun actionIssue(): String? {
         if (kind == ActionKind.PASS && !canPass) return "原键透传仅支持标准模式按下触发。"
         return when (kind) {
-            ActionKind.MENU, ActionKind.WHEEL -> if (menuId == null) "请选择${kind.label}。" else null
+            ActionKind.MENU, ActionKind.WHEEL, ActionKind.GYRO_WHEEL ->
+                if (menuId == null) "请选择${kind.label}。" else null
             ActionKind.KEYS -> when {
                 keys.isEmpty() -> "请添加要发送的按键。"
                 paired != null && (paired.deviceId != deviceId || paired.packageName != packageName ||
@@ -332,10 +360,12 @@ internal data class MappingDraft(
         val drafts = activeOutputs.map { load(it) }
         val rule = Rule(id, selectedDeviceId, requireNotNull(trigger), packageName, drafts.first().action(), enabled,
             preset = original?.preset, sendMode = sendMode, extraActions = drafts.drop(1).map { it.action() })
-        return config.changeProfile(profileId) { profile ->
+        val updated = config.changeProfile(profileId) { profile ->
             for (item in drafts) {
-                if (item.kind != ActionKind.MENU && item.kind != ActionKind.WHEEL) continue
-                check(profile.menus.any { it.id == item.menuId && it.wheel == (item.kind == ActionKind.WHEEL) }) {
+                if (item.kind != ActionKind.MENU && item.kind != ActionKind.WHEEL &&
+                    item.kind != ActionKind.GYRO_WHEEL
+                ) continue
+                check(profile.menus.any { it.id == item.menuId && it.wheel == (item.kind != ActionKind.MENU) }) {
                     "菜单已变化，请重新选择。"
                 }
             }
@@ -357,6 +387,29 @@ internal data class MappingDraft(
             }
             profile.copy(devices = devices, rules = rules)
         }
+        val current = updated.hidSettings[selectedDeviceId] ?: HidSettings()
+        val gyroWheel = drafts.singleOrNull { it.kind == ActionKind.GYRO_WHEEL }
+        val buttonCode = gyroButtonCode(current)
+        val gyro = if (gyroWheel != null) {
+            val code = requireNotNull(buttonCode)
+            current.gyro.copy(
+                enabled = enabled,
+                wheelButtonCode = code,
+                wheelMenuId = requireNotNull(gyroWheel.menuId),
+            )
+        } else if (original?.action == OutputAction.OpenMenu(current.gyro.wheelMenuId) &&
+            original.deviceId == selectedDeviceId &&
+            copy(control = original.trigger.control).gyroButtonCode(current) == current.gyro.wheelButtonCode &&
+            updated.activeProfile.rules.none { other ->
+                other.deviceId == selectedDeviceId && other.id != id && other.action == original.action &&
+                    other.trigger.control == original.trigger.control
+            }
+        ) {
+            current.gyro.copy(enabled = false, wheelButtonCode = 0, wheelMenuId = "")
+        } else {
+            return updated
+        }
+        return updated.copy(hidSettings = updated.hidSettings + (selectedDeviceId to current.copy(gyro = gyro)))
     }
 
     private fun keyStroke() = OutputAction.KeyStroke(
@@ -366,7 +419,7 @@ internal data class MappingDraft(
     )
 
     fun action(): OutputAction = when (kind) {
-        ActionKind.MENU, ActionKind.WHEEL -> OutputAction.OpenMenu(requireNotNull(menuId))
+        ActionKind.MENU, ActionKind.WHEEL, ActionKind.GYRO_WHEEL -> OutputAction.OpenMenu(requireNotNull(menuId))
         ActionKind.KEYS -> keyStroke()
         ActionKind.Q36_MOTION_DIAL -> OutputAction.Q36MotionDial(leftKeys, rightKeys, axis)
         ActionKind.MACRO -> OutputAction.Macro(macro.map { step ->
@@ -381,8 +434,14 @@ internal data class MappingDraft(
     }
 
     companion object {
+        fun forUnmappedInput(record: InputUsageAggregate): MappingDraft = MappingDraft(
+            profileId = record.profileId,
+            packageName = record.packageName,
+            deviceId = record.deviceId,
+        )
+
         fun from(profileId: String, rule: Rule, scope: String? = rule.packageName,
-                 menus: List<ActionMenu> = emptyList()): MappingDraft {
+                 menus: List<ActionMenu> = emptyList(), hidSettings: HidSettings? = null): MappingDraft {
             val override = scope != rule.packageName
             val draft = MappingDraft(
                 profileId = profileId,
@@ -397,18 +456,34 @@ internal data class MappingDraft(
                 enabled = rule.enabled,
                 sendMode = rule.sendMode,
             )
-            return withAction(draft, rule.action, menus).copy(
-                otherOutputs = rule.extraActions.map { withAction(draft, it, menus).snapshot() },
+            return withAction(draft, rule.action, menus, hidSettings).copy(
+                otherOutputs = rule.extraActions.map { withAction(draft, it, menus, hidSettings).snapshot() },
             )
         }
 
-        fun withAction(draft: MappingDraft, action: OutputAction, menus: List<ActionMenu> = emptyList()): MappingDraft {
+        fun withAction(
+            draft: MappingDraft,
+            action: OutputAction,
+            menus: List<ActionMenu> = emptyList(),
+            hidSettings: HidSettings? = null,
+        ): MappingDraft {
             val scope = draft.packageName
             return when (action) {
-                is OutputAction.OpenMenu -> draft.copy(
-                    kind = if (menus.any { it.id == action.menuId && it.wheel }) ActionKind.WHEEL else ActionKind.MENU,
-                    menuId = action.menuId,
-                )
+                is OutputAction.OpenMenu -> {
+                    val wheel = menus.any { it.id == action.menuId && it.wheel }
+                    val configuredForGyro = wheel && hidSettings?.gyro?.let { gyro ->
+                        gyro.wheelMenuId == action.menuId &&
+                            gyro.wheelButtonCode == draft.gyroButtonCode(hidSettings)
+                    } == true
+                    draft.copy(
+                        kind = when {
+                            configuredForGyro -> ActionKind.GYRO_WHEEL
+                            wheel -> ActionKind.WHEEL
+                            else -> ActionKind.MENU
+                        },
+                        menuId = action.menuId,
+                    )
+                }
                 is OutputAction.KeyStroke -> draft.copy(
                     kind = ActionKind.KEYS, keys = action.keys, keyMode = action.mode,
                     source = action.source, paired = null,

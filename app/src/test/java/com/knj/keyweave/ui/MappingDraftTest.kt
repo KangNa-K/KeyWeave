@@ -4,11 +4,15 @@ import android.view.KeyEvent
 import com.knj.keyweave.model.ConfigValidation
 import com.knj.keyweave.model.ConfigStore
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.ActionMenu
+import com.knj.keyweave.model.HidSettings
 import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.InputUsageAggregate
 import com.knj.keyweave.model.KeyMode
 import com.knj.keyweave.model.MacroStep
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.OutputAction
+import com.knj.keyweave.model.PhysicalControl
 import com.knj.keyweave.model.PresetOrigin
 import com.knj.keyweave.model.Profile
 import com.knj.keyweave.model.Rule
@@ -18,15 +22,18 @@ import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
 import com.knj.keyweave.model.TriggerGesture
 import com.knj.keyweave.model.axisKey
+import com.knj.keyweave.model.slotKey
 import com.knj.keyweave.presets.AppShortcut
 import com.knj.keyweave.presets.PresetApp
 import com.knj.keyweave.presets.stroke
 import com.knj.keyweave.tourbox.TourBoxControl
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MappingDraftTest {
@@ -45,6 +52,93 @@ class MappingDraftTest {
         gesture = TriggerGesture.DOUBLE,
     )
     private val rule = Rule("cw", device.id, trigger, "example.paint", positive, preset = origin)
+
+    @Test
+    fun joyConSlotCanBeSavedAndRestoredAsGyroWheelBinding() {
+        val joyCon = DeviceIdentity("joycon-left", "Nintendo Switch Left Joy-Con", Transport.HID)
+        val wheel = ActionMenu("paint-wheel", "画笔工具轮", wheel = true)
+        val signal = InputControl.Key(0x2000 + 547, 547)
+        val hidSettings = HidSettings(bindings = listOf(PhysicalControl(4, signal)))
+        val before = MappingConfig(
+            profiles = listOf(Profile("default", "Joy-Con", devices = listOf(joyCon), menus = listOf(wheel))),
+            hidSettings = mapOf(joyCon.id to hidSettings),
+        )
+        val key = slotKey(4)
+        val draft = MappingDraft(
+            profileId = "default",
+            packageName = null,
+            deviceId = joyCon.id,
+            learnedDevice = joyCon,
+            control = key,
+            kind = ActionKind.GYRO_WHEEL,
+            menuId = wheel.id,
+        )
+
+        assertNull(draft.issue(before))
+        val saved = draft.saveTo(before)
+        ConfigValidation.validate(saved)
+        val settings = saved.hidSettings.getValue(joyCon.id).gyro
+        assertTrue(settings.enabled)
+        assertEquals(signal.keyCode, settings.wheelButtonCode)
+        assertEquals(wheel.id, settings.wheelMenuId)
+        assertEquals(OutputAction.OpenMenu(wheel.id), saved.activeProfile.rules.single().action)
+
+        val reopened = MappingDraft.from("default", saved.activeProfile.rules.single(),
+            menus = saved.activeProfile.menus, hidSettings = saved.hidSettings.getValue(joyCon.id))
+        assertEquals(ActionKind.GYRO_WHEEL, reopened.kind)
+        assertEquals(wheel.id, reopened.menuId)
+
+        val scoped = reopened.copy(id = "app-dial", original = null, packageName = "org.krita",
+            kind = ActionKind.Q36_MOTION_DIAL, menuId = null,
+            leftKeys = listOf(69), rightKeys = listOf(70)).saveTo(saved)
+        assertEquals(settings, scoped.hidSettings.getValue(joyCon.id).gyro)
+        val dial = reopened.copy(kind = ActionKind.Q36_MOTION_DIAL, menuId = null,
+            leftKeys = listOf(69), rightKeys = listOf(70)).saveTo(saved)
+        ConfigValidation.validate(dial)
+        assertFalse(dial.hidSettings.getValue(joyCon.id).gyro.enabled)
+        assertEquals(OutputAction.Q36MotionDial(listOf(69), listOf(70)), dial.activeProfile.rules.single().action)
+
+        val ordinaryWheel = reopened.copy(kind = ActionKind.WHEEL).saveTo(saved)
+        assertEquals(OutputAction.OpenMenu(wheel.id), ordinaryWheel.activeProfile.rules.single().action)
+        assertFalse(ordinaryWheel.hidSettings.getValue(joyCon.id).gyro.enabled)
+        assertEquals(0, ordinaryWheel.hidSettings.getValue(joyCon.id).gyro.wheelButtonCode)
+    }
+
+    @Test
+    fun ordinaryWheelBindingDoesNotEnableGyro() {
+        val joyCon = DeviceIdentity("joycon-left", "Nintendo Switch Left Joy-Con", Transport.HID)
+        val wheel = ActionMenu("paint-wheel", "画笔工具轮", wheel = true)
+        val before = MappingConfig(
+            profiles = listOf(Profile("default", "Joy-Con", devices = listOf(joyCon), menus = listOf(wheel))),
+        )
+        val draft = MappingDraft(
+            profileId = "default", packageName = null, deviceId = joyCon.id,
+            learnedDevice = joyCon, control = slotKey(4), kind = ActionKind.WHEEL, menuId = wheel.id,
+        )
+
+        val saved = draft.saveTo(before)
+
+        assertEquals(OutputAction.OpenMenu(wheel.id), saved.activeProfile.rules.single().action)
+        assertTrue(saved.hidSettings.isEmpty())
+    }
+
+    @Test
+    fun unmappedUsageStartsDraftWithItsDeviceAndAppScope() {
+        val record = InputUsageAggregate(
+            day = java.time.LocalDate.now().toString(), hour = 14, deviceId = device.id, deviceName = device.name,
+            controlId = "opaque-control-id", control = "未命名按键", kind = "PRESS",
+            packageName = "example.paint", profileId = "default", planId = "default",
+            count = 12, mappedCount = 0,
+        )
+
+        val draft = MappingDraft.forUnmappedInput(record)
+
+        assertEquals(record.profileId, draft.profileId)
+        assertEquals(record.deviceId, draft.deviceId)
+        assertEquals(record.packageName, draft.packageName)
+        assertNull(draft.control)
+        assertEquals("请先录入触发键。", draft.issue())
+    }
 
     @Test
     fun hidSelectionUsesOverrideAndRetainsDraftAndSourceThroughSave() {

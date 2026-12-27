@@ -43,16 +43,19 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.knj.keyweave.model.MappingPlan
+import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.PlanBarPosition
 import com.knj.keyweave.model.PlanBarSettings
 import com.knj.keyweave.model.ScopedPlans
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.runtime.WindowTarget
-import com.knj.keyweave.ui.KeyWeaveManagementTheme
+import com.knj.keyweave.ui.ConfiguredManagementTheme
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 internal class PlanBarOverlay(
     service: AccessibilityService,
+    private val config: StateFlow<MappingConfig>,
     private val profileId: String,
     private val onSelect: (String) -> Unit,
     private val onPosition: (PlanBarPosition) -> Unit,
@@ -119,7 +122,7 @@ internal class PlanBarOverlay(
             view.setViewTreeLifecycleOwner(this)
             view.setViewTreeSavedStateRegistryOwner(this)
             lifecycle.currentState = Lifecycle.State.RESUMED
-            view.setContent { KeyWeaveManagementTheme { Content() } }
+            view.setContent { ConfiguredManagementTheme(config) { Content() } }
             val created = WindowManager.LayoutParams(
                 barSize.width, barSize.height, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,

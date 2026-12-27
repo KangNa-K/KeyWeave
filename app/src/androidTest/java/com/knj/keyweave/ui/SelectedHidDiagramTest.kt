@@ -65,6 +65,20 @@ class SelectedHidDiagramTest {
             assertEquals(emptyMap<String, HidDiagram>(), config.value.hidDiagrams)
             assertEquals(2, writes)
         }
+        var previous = "自动识别"
+        for (diagram in listOf(
+            HidDiagram.JOY_CON_LEFT, HidDiagram.JOY_CON_RIGHT, HidDiagram.JOY_CON_PAIR,
+            HidDiagram.JOY_CON_2_LEFT, HidDiagram.JOY_CON_2_RIGHT, HidDiagram.JOY_CON_2_PAIR,
+        )) {
+            openDiagramPicker("设备图 · $previous")
+            compose.onNodeWithText(diagram.label).performScrollTo().performClick()
+            compose.onNodeWithContentDescription("${diagram.label} 设备图").assertIsDisplayed()
+            compose.runOnIdle { assertEquals(diagram, config.value.hidDiagrams[device.id]) }
+            previous = diagram.label
+        }
+        openDiagramPicker("设备图 · $previous")
+        compose.onNodeWithText("自动识别").performClick()
+        compose.onNodeWithText("普通 HID 设备").assertIsDisplayed()
     }
 
     private fun openDiagramPicker(label: String) {

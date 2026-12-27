@@ -1,6 +1,8 @@
 package com.knj.keyweave.touch
 
 import android.content.Context
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -16,6 +18,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.knj.keyweave.model.AppearanceSettings
+import com.knj.keyweave.model.HeatPalette
+import com.knj.keyweave.model.ThemeMode
 import com.knj.keyweave.model.TouchPoint
 import com.knj.keyweave.model.TouchStep
 import kotlin.math.roundToInt
@@ -28,15 +33,25 @@ internal class TouchRecorderOverlay(
 ) : FrameLayout(context) {
     data class Action(val title: String, val run: () -> Unit)
 
+    private data class OverlayColors(
+        val toolbarBackground: Int,
+        val text: Int,
+        val buttonAccent: Int,
+        val buttonText: Int,
+        val inactiveTrail: Int,
+        val selectedTrail: Int,
+        val currentTrail: Int,
+        val trailBadgeText: Int,
+    )
+
     private val surface = CaptureSurface(context, onStep, onInvalidStroke)
+    private var colors = colorsFor(AppearanceSettings())
     private val toolbar = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(5), dp(4), dp(5), dp(4))
-        setBackgroundColor(0xf0202126.toInt())
         isClickable = true
     }
     private val status = TextView(context).apply {
-        setTextColor(Color.WHITE)
         textSize = 14f
         setPadding(dp(6), dp(4), dp(6), dp(4))
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
@@ -53,6 +68,15 @@ internal class TouchRecorderOverlay(
         toolbar.addView(status)
         toolbar.addView(actions)
         addView(toolbarScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        applyAppearance(AppearanceSettings())
+    }
+
+    fun applyAppearance(appearance: AppearanceSettings) {
+        colors = colorsFor(appearance)
+        toolbar.setBackgroundColor(colors.toolbarBackground)
+        status.setTextColor(colors.text)
+        updateButtonColors()
+        surface.updateColors(colors)
     }
 
     fun render(
@@ -81,6 +105,7 @@ internal class TouchRecorderOverlay(
                         minWidth = 0
                         minHeight = dp(48)
                         setPadding(dp(4), dp(2), dp(4), dp(2))
+                        applyButtonColors(this)
                         setOnClickListener { action.run() }
                     }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                 }
@@ -95,6 +120,67 @@ internal class TouchRecorderOverlay(
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun updateButtonColors() {
+        for (rowIndex in 0 until actions.childCount) {
+            val row = actions.getChildAt(rowIndex) as? LinearLayout ?: continue
+            for (buttonIndex in 0 until row.childCount) {
+                (row.getChildAt(buttonIndex) as? Button)?.let { applyButtonColors(it) }
+            }
+        }
+    }
+
+    private fun applyButtonColors(button: Button) {
+        button.backgroundTintList = ColorStateList.valueOf(colors.buttonAccent)
+        button.setTextColor(colors.buttonText)
+    }
+
+    private fun colorsFor(appearance: AppearanceSettings): OverlayColors {
+        val dark = when (appearance.themeMode) {
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+            ThemeMode.SYSTEM -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        val accent = appearance.customAccentArgb?.toInt() ?: appearance.accentPalette.argb.toInt()
+        val trail = when (appearance.heatPalette) {
+            HeatPalette.ACCENT -> accent
+            HeatPalette.GREEN -> if (dark) 0xff55d8a4.toInt() else 0xff16845e.toInt()
+            HeatPalette.BLUE -> if (dark) 0xff6dbbff.toInt() else 0xff246fce.toInt()
+            HeatPalette.ORANGE -> if (dark) 0xffffb25e.toInt() else 0xffb65a12.toInt()
+            HeatPalette.PURPLE -> if (dark) 0xffc59aff.toInt() else 0xff7442b2.toInt()
+            HeatPalette.MONOCHROME -> if (dark) 0xffe7ebf0.toInt() else 0xff202833.toInt()
+        }
+        val text = if (dark) 0xffeff2f7.toInt() else 0xff1b2029.toInt()
+        val buttonAccent = if (dark) blend(accent, Color.WHITE, .2f) else accent
+        return OverlayColors(
+            toolbarBackground = if (dark) 0xf51b1e23.toInt() else 0xf5ffffff.toInt(),
+            text = text,
+            buttonAccent = buttonAccent,
+            buttonText = readableText(buttonAccent),
+            inactiveTrail = withAlpha(trail, 0xa0),
+            selectedTrail = trail,
+            currentTrail = withAlpha(blend(trail, Color.WHITE, if (dark) .18f else .08f), 0xff),
+            trailBadgeText = readableText(trail),
+        )
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00ffffff) or (alpha shl 24)
+
+    private fun blend(from: Int, to: Int, fraction: Float): Int {
+        val amount = fraction.coerceIn(0f, 1f)
+        return Color.rgb(
+            (Color.red(from) + (Color.red(to) - Color.red(from)) * amount).roundToInt(),
+            (Color.green(from) + (Color.green(to) - Color.green(from)) * amount).roundToInt(),
+            (Color.blue(from) + (Color.blue(to) - Color.blue(from)) * amount).roundToInt(),
+        )
+    }
+
+    private fun readableText(background: Int): Int {
+        val luminance = (0.299 * Color.red(background) + 0.587 * Color.green(background) +
+            0.114 * Color.blue(background)) / 255.0
+        return if (luminance > .55) Color.BLACK else Color.WHITE
+    }
 
     private inner class CaptureSurface(
         context: Context,
@@ -117,6 +203,10 @@ internal class TouchRecorderOverlay(
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
         }
+        private var inactiveTrailColor = 0x9f71b7ff.toInt()
+        private var selectedTrailColor = 0xff6cd8fb.toInt()
+        private var currentTrailColor = 0xfffcb866.toInt()
+        private var trailBadgeTextColor = Color.BLACK
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -130,16 +220,24 @@ internal class TouchRecorderOverlay(
             invalidate()
         }
 
+        fun updateColors(colors: OverlayColors) {
+            inactiveTrailColor = colors.inactiveTrail
+            selectedTrailColor = colors.selectedTrail
+            currentTrailColor = colors.currentTrail
+            trailBadgeTextColor = colors.trailBadgeText
+            invalidate()
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             canvas.drawColor(0x14000000)
             previews.forEachIndexed { index, step ->
-                if (index != selectedIndex) renderPath(canvas, step.points, 0x9f71b7ff.toInt(), index + 1)
+                if (index != selectedIndex) renderPath(canvas, step.points, inactiveTrailColor, index + 1)
             }
             previews.getOrNull(selectedIndex)?.let {
-                renderPath(canvas, it.points, 0xff6cd8fb.toInt(), selectedIndex + 1)
+                renderPath(canvas, it.points, selectedTrailColor, selectedIndex + 1)
             }
-            stroke?.let { renderPath(canvas, it.points, 0xfffcb866.toInt()) }
+            stroke?.let { renderPath(canvas, it.points, currentTrailColor) }
         }
 
         private fun renderPath(canvas: Canvas, points: List<TouchPoint>, color: Int, number: Int? = null) {
@@ -163,7 +261,7 @@ internal class TouchRecorderOverlay(
             val badgeY = startY.coerceIn(radius, maxOf(radius, height - radius))
             canvas.drawCircle(badgeX, badgeY, radius, paint)
             if (number != null) {
-                paint.color = Color.BLACK
+                paint.color = trailBadgeTextColor
                 canvas.drawText(number.toString(), badgeX, badgeY - (paint.ascent() + paint.descent()) / 2, paint)
             }
         }

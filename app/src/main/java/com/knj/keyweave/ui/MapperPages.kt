@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +50,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,9 +64,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +85,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,10 +102,21 @@ import com.knj.keyweave.model.CustomDeviceMotion
 import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.HidSettings
 import com.knj.keyweave.model.padControls
+import com.knj.keyweave.overlay.padPressedSlots
 import com.knj.keyweave.model.GestureSettings
 import com.knj.keyweave.model.Profile
 import com.knj.keyweave.model.MappingPlan
 import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.model.AppearanceSettings
+import com.knj.keyweave.model.AccentPalette
+import com.knj.keyweave.model.ThemeMode
+import com.knj.keyweave.model.HeatPalette
+import com.knj.keyweave.model.HeatSensitivity
+import com.knj.keyweave.model.HeatNormalization
+import com.knj.keyweave.model.UsageLabelMode
+import com.knj.keyweave.model.CornerStyle
+import com.knj.keyweave.model.UiDensity
+import com.knj.keyweave.model.UsageRange
 import com.knj.keyweave.model.PlanBarPosition
 import com.knj.keyweave.model.PlanBarSettings
 import com.knj.keyweave.model.withPlanIds
@@ -219,6 +237,9 @@ internal fun DevicesPage(
                 pressedKeys = hidSignal?.heldKeys.orEmpty(),
                 hidSignal = hidSignal,
                 mappedPadKeys = inspectionDevice?.padControls(inspectionSettings).orEmpty(),
+                pressedPadSlots = inspectionDevice?.let {
+                    padPressedSlots(it, inspectionSettings, hidSignal?.heldKeys.orEmpty())
+                }.orEmpty(),
                 ready = ready,
                 canEditTourBox = inspectionDevice != null && inspectionDevice.id == liveTourBox?.id && profile != null,
                 onConfigureTourBox = onConfigureTourBox,
@@ -308,7 +329,7 @@ internal fun DevicesPage(
                         else -> {
                             if (inspectionDevice.transport == Transport.HID) {
                                 SupportingText("${inspectionSettings.mode.title()} · 已校准 ${inspectionSettings.bindings.size} 项")
-                                listOfNotNull(state.microStatus[inspectionDevice.id], state.usbButtonStatus[inspectionDevice.id],
+                                listOfNotNull(state.hidReaderStatus[inspectionDevice.id], state.usbButtonStatus[inspectionDevice.id],
                                     state.gyroStatus[inspectionDevice.id]).forEach { SupportingText(it) }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -418,6 +439,7 @@ private fun DeviceInspectionPanel(
     model: TourBoxDiagramModel,
     pad: DeviceDiagram.Pad?,
     mappedPadKeys: Map<Int, InputControl.Key>,
+    pressedPadSlots: Set<Int>,
     customMotion: CustomDeviceMotion,
     onModelPicker: () -> Unit,
     pressedTourBox: Set<InputControl.TourBox>,
@@ -429,7 +451,7 @@ private fun DeviceInspectionPanel(
     floatingDiagramButton: @Composable () -> Unit,
     diagramPicker: @Composable (Boolean) -> Unit,
 ) {
-    var selectedPadSlot by rememberSaveable(device?.id) { mutableStateOf<Int?>(null) }
+    var selectedPadSlot by rememberSaveable(device?.id, pad?.key) { mutableStateOf<Int?>(null) }
     when {
         device != null && device.transport in setOf(Transport.TOURBOX_USB, Transport.TOURBOX_BLE) -> {
             TourBoxDiagramPanel(
@@ -466,10 +488,10 @@ private fun DeviceInspectionPanel(
                 InspectionPanelScaffold(
                     title = "设备图",
                     device = device,
-                    diagramAspectRatio = rotation.ratio(legendViewport),
+                    diagramAspectRatio = rotation.ratio(pad.viewport()),
                     diagramPicker = diagramPicker,
                     floatingDiagramButton = floatingDiagramButton,
-                    selectedLabel = selectedPadSlot?.takeIf { it in 1..pad.keys.size }?.let { slot ->
+                    selectedLabel = selectedPadSlot?.takeIf { it in pad.keysBySlot }?.let { slot ->
                         "${pad.displayKey(slot, rotation).title} · K$slot"
                     },
                 ) { diagramModifier ->
@@ -477,7 +499,7 @@ private fun DeviceInspectionPanel(
                         diagram = pad,
                         selected = selectedPadSlot,
                         mapped = mappedPadKeys.keys,
-                        pressed = mappedPadKeys.filterValues { it in pressedKeys }.keys,
+                        pressed = pressedPadSlots,
                         onSelect = { selectedPadSlot = it },
                         modifier = diagramModifier,
                         enabled = true,
@@ -608,11 +630,7 @@ private fun HidDiagramPicker(
 ) {
     var expanded by remember(device.id) { mutableStateOf(false) }
     val selected = config.hidDiagrams[device.id]
-    val title = when (selected) {
-        HidDiagram.Q36_PRO -> "Q36 Pro"
-        HidDiagram.Q37_PRO -> "Q37 Pro"
-        null -> "自动识别"
-    }
+    val title = selected?.label ?: "自动识别"
     Box(modifier) {
         TextButton(onClick = { expanded = true }, enabled = enabled) {
             Text("设备图 · $title")
@@ -622,14 +640,12 @@ private fun HidDiagramPicker(
                 expanded = false
                 onSelect(null)
             })
-            DropdownMenuItem(text = { Text("Q36 Pro") }, onClick = {
-                expanded = false
-                onSelect(HidDiagram.Q36_PRO)
-            })
-            DropdownMenuItem(text = { Text("Q37 Pro") }, onClick = {
-                expanded = false
-                onSelect(HidDiagram.Q37_PRO)
-            })
+            HidDiagram.entries.forEach { diagram ->
+                DropdownMenuItem(text = { Text(diagram.label) }, onClick = {
+                    expanded = false
+                    onSelect(diagram)
+                })
+            }
         }
     }
     if (selected != null && showHint) SupportingText("切换连接模式后，按键需分别校准。")
@@ -639,6 +655,7 @@ private enum class SettingsTab(val title: String, val compact: String, val icon:
     SERVICES("服务与权限", "服务", Icons.Outlined.Settings),
     OPERATION("操作与反馈", "操作", Icons.Outlined.Tune),
     OVERLAYS("悬浮界面", "悬浮", Icons.Outlined.Visibility),
+    APPEARANCE("外观与显示", "外观", Icons.Outlined.Tune),
     CONFIGURATION("配置与数据", "数据", Icons.Outlined.Folder),
     DIAGNOSTICS("诊断与更新", "更新", Icons.Outlined.MonitorHeart),
 }
@@ -668,6 +685,7 @@ internal fun SettingsPage(
     updates: com.knj.keyweave.update.AppUpdateController,
     pageStatus: @Composable () -> Unit = {},
 ) {
+    val appearanceScope = rememberCoroutineScope()
     val accessPanel: @Composable () -> Unit = {
         SettingsPanel {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -836,6 +854,14 @@ internal fun SettingsPage(
                             planBarPanel()
                             FloatingDiagramSettings(host, state, planBarDevice, ready, onAccess)
                         }
+                        SettingsTab.APPEARANCE -> AppearanceSettingsPanel(
+                            state.config.appearance,
+                            ready,
+                        ) { appearance ->
+                            appearanceScope.launch {
+                                host.updateConfig { current -> current.copy(appearance = appearance) }
+                            }
+                        }
                         SettingsTab.CONFIGURATION -> {
                             pendingPanel()
                             configPanel()
@@ -850,6 +876,180 @@ internal fun SettingsPage(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppearanceSettingsPanel(
+    appearance: AppearanceSettings,
+    enabled: Boolean,
+    onChanged: (AppearanceSettings) -> Unit,
+) {
+    val selectedArgb = appearance.customAccentArgb ?: appearance.accentPalette.argb
+    var colorText by remember(appearance.customAccentArgb, appearance.accentPalette) {
+        mutableStateOf("#${selectedArgb.toString(16).takeLast(6).uppercase()}")
+    }
+    var colorError by remember { mutableStateOf(false) }
+    fun update(transform: (AppearanceSettings) -> AppearanceSettings) {
+        if (enabled) onChanged(transform(appearance))
+    }
+
+    SettingsPanel {
+        SectionTitle("主题")
+        AppearanceChoices("主题模式", appearance.themeMode, ThemeMode.entries, ThemeMode::label, enabled) { value ->
+            update { settings -> settings.copy(themeMode = value) }
+        }
+        Text("主题色", style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AccentPalette.entries.forEach { palette ->
+                FilterChip(
+                    selected = appearance.customAccentArgb == null && appearance.accentPalette == palette,
+                    enabled = enabled,
+                    onClick = { update { it.copy(accentPalette = palette, customAccentArgb = null) } },
+                    label = { Text(palette.label) },
+                    leadingIcon = {
+                        Box(Modifier.size(18.dp).clip(CircleShape).background(Color(palette.argb)))
+                    },
+                )
+            }
+        }
+        OutlinedTextField(
+            value = colorText,
+            onValueChange = { value ->
+                colorText = value
+                val digits = value.removePrefix("#")
+                val parsed = digits.takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) }?.toLongOrNull(16)
+                colorError = parsed == null
+                if (parsed != null) update { it.copy(customAccentArgb = 0xFF000000L or parsed) }
+            },
+            enabled = enabled,
+            label = { Text("自定义主题色") },
+            supportingText = { Text(if (colorError) "请输入 6 位十六进制颜色，例如 #4A78D0" else "输入 #RRGGBB，颜色会即时应用") },
+            isError = colorError,
+            singleLine = true,
+            leadingIcon = {
+                Box(Modifier.size(20.dp).clip(CircleShape).background(Color(selectedArgb)))
+            },
+        )
+        HorizontalDivider()
+        SectionTitle("统计显示")
+        AppearanceChoices("默认时间", appearance.defaultUsageRange, listOf(UsageRange.DAYS_7, UsageRange.DAYS_30, UsageRange.YEAR_1, UsageRange.ALL), UsageRange::label, enabled) { value ->
+            update { settings -> settings.copy(defaultUsageRange = value) }
+        }
+        AppearanceChoices("热力配色", appearance.heatPalette, HeatPalette.entries, HeatPalette::label, enabled) { value ->
+            update { settings -> settings.copy(heatPalette = value) }
+        }
+        AppearanceChoices("热力灵敏度", appearance.heatSensitivity, HeatSensitivity.entries, HeatSensitivity::label, enabled) { value ->
+            update { settings -> settings.copy(heatSensitivity = value) }
+        }
+        AppearanceChoices("热力归一化", appearance.heatNormalization, HeatNormalization.entries, HeatNormalization::label, enabled) { value ->
+            update { settings -> settings.copy(heatNormalization = value) }
+        }
+        AppearanceChoices("统计数字", appearance.usageLabelMode, UsageLabelMode.entries, UsageLabelMode::label, enabled) { value ->
+            update { settings -> settings.copy(usageLabelMode = value) }
+        }
+        SettingSwitchRow("打开统计时展开详情", appearance.usageDetailsExpanded, enabled) {
+            update { settings -> settings.copy(usageDetailsExpanded = it) }
+        }
+        HorizontalDivider()
+        SectionTitle("界面")
+        AppearanceChoices("卡片圆角", appearance.cornerStyle, CornerStyle.entries, CornerStyle::label, enabled) { value ->
+            update { settings -> settings.copy(cornerStyle = value) }
+        }
+        AppearanceChoices("界面密度", appearance.density, UiDensity.entries, UiDensity::label, enabled) { value ->
+            update { settings -> settings.copy(density = value) }
+        }
+        KeyWeaveManagementTheme(appearance) {
+            CompositionLocalProvider(LocalUsageMaximum provides 24L) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Column(
+                        Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("实时预览", style = MaterialTheme.typography.titleSmall)
+                                SupportingText("主题色、圆角、密度和统计标签会同步刷新")
+                            }
+                            FilledTonalButton(onClick = {}) { Text("按钮") }
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("设备使用热力", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                                    usageLabelText(18L)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    listOf(.08f, .28f, .62f, 1f).forEach { level ->
+                                        Box(
+                                            Modifier.weight(1f).heightIn(min = 18.dp)
+                                                .clip(MaterialTheme.shapes.small)
+                                                .background(usageHeatFill(MaterialTheme.colorScheme.surfaceVariant, usageHeatAccent(), level)),
+                                        )
+                                    }
+                                }
+                                FilterChip(
+                                    selected = true,
+                                    onClick = {},
+                                    label = { Text("当前筛选") },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TextButton(enabled = enabled && appearance != AppearanceSettings(), onClick = {
+            onChanged(AppearanceSettings())
+            colorError = false
+        }) { Text("恢复默认设置") }
+    }
+}
+
+@Composable
+private fun <T> AppearanceChoices(
+    title: String,
+    selected: T,
+    options: List<T>,
+    label: (T) -> String,
+    enabled: Boolean = true,
+    onSelected: (T) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            options.forEach { option ->
+                FilterChip(
+                    selected = selected == option,
+                    enabled = enabled,
+                    onClick = { onSelected(option) },
+                    label = { Text(label(option)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(label: String, checked: Boolean, enabled: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onChecked)
     }
 }
 

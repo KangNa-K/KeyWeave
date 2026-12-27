@@ -29,8 +29,12 @@ private val microDefaults = listOf(
 )
 
 internal fun DeviceIdentity.padControls(settings: HidSettings): Map<Int, InputControl.Key> = buildMap {
-    settings.bindings.filter { it.slot in 1..26 }.forEach { binding ->
+    settings.bindings.filter { it.slot in 1..30 }.forEach { binding ->
         resolveHidKey(settings, binding.signal)?.let { put(binding.slot, it) }
+    }
+    joyConLayout()?.joyConControls()?.forEach { (slot, signal) ->
+        val control = settings.resolve(signal) ?: return@forEach
+        if (slot !in keys && values.none { it.keyCode == control.keyCode }) put(slot, control)
     }
     if (isQ36ProKMode() && settings.q36InputEnabled && settings.mode != HidMode.USB_BUTTONS) {
         (1..16).forEach { slot ->

@@ -65,6 +65,28 @@ class ConfigStoreTest {
             restored.tourBoxHaptics[TourBoxWheel.DIAL],
         )
         assertEquals(ActionFeedbackSettings(), restored.feedbackSettings)
+        assertEquals(AppearanceSettings(), restored.appearance)
+    }
+
+    @Test fun appearanceSettingsRoundTripAndOldConfigUsesCurrentDefaults() {
+        val appearance = AppearanceSettings(
+            themeMode = ThemeMode.DARK,
+            accentPalette = AccentPalette.PURPLE,
+            customAccentArgb = 0xFF4A78D0L,
+            heatPalette = HeatPalette.ORANGE,
+            heatSensitivity = HeatSensitivity.SENSITIVE,
+            usageLabelMode = UsageLabelMode.PERCENTAGE,
+            cornerStyle = CornerStyle.SOFT,
+            density = UiDensity.COMPACT,
+            defaultUsageView = UsageViewMode.MAPPING_EFFECT,
+            defaultUsageRange = UsageRange.YEAR_1,
+            heatNormalization = HeatNormalization.ALL_HISTORY,
+            usageDetailsExpanded = false,
+        )
+        val config = MappingConfig(appearance = appearance)
+
+        assertEquals(appearance, ConfigStore.decode(ConfigStore.encode(config)).appearance)
+        assertEquals(AppearanceSettings(), ConfigStore.decode("{}").appearance)
     }
 
     @Test fun feedbackSettingsRoundTripWithoutChangingMappingData() {
