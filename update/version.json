@@ -1,8 +1,8 @@
 {
-  "versionCode": 77,
-  "versionName": "1.9.13",
-  "sha256": "488a58cf1dc5dd1b92846b460663626aa9e9afc91f31cb25f861a3408871dd18",
-  "size": 2517883,
-  "notes": "# KeyWeave 1.9.13\n\n- 修复 8BitDo Micro 在映射总览中同时按住两个实体按键时未打开组合键详情的问题。宽屏现在会在右侧显示该组合，松开按键后可以继续添加或编辑绑定。\n\n## 完整对应源码\n\nKeyWeave 1.9.13 源码按 GPL-3.0-or-later 许可发布：https://github.com/KangNa-K/KeyWeave/tree/source-v1.9.13\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/963093523"
+  "versionCode": 78,
+  "versionName": "1.9.14",
+  "sha256": "dfa85d3270262444c4db81be490412389577efcb8828e36296dfd914b6eb9c43",
+  "size": 2587055,
+  "notes": "# KeyWeave 1.9.14\n\n- 新增 TourBox 按键配合旋钮的模拟鼠标拖拽，可选择固定起点并支持画布平移与滑块拖动。\n- 新增普通 HID 体感按钮的鼠标拖拽支持，并支持实体组合键录入。\n- 新增 Joy-Con 2 BLE 连接与输入支持，完善 Q37 Pro 与摇杆方向映射。\n\n## 完整对应源码\n\n本版本源码快照随 APK 一同附在本 Release 中，按 GPL-3.0-or-later 许可发布。\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave/releases/assets/1153261003"
 }
