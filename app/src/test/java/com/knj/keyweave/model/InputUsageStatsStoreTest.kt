@@ -68,6 +68,27 @@ class InputUsageStatsStoreTest {
     }
 
     @Test
+    fun repeatedInputFieldsKeepNullAndEmptyValuesDistinctAcrossMonths() = runBlocking {
+        val directory = temporaryFolder.newFolder("input-repeated")
+        val store = store(directory)
+        val record = record(day = "2024-02-29", packageName = null, planId = "")
+        store.record(record)
+        store.record(record.copy(packageName = "", planId = null, mapped = false))
+        store.record(record.copy(day = "2024-03-01"))
+        val filter = UsageFilter(UsageRange.CUSTOM, startDay = "2024-02-29", endDay = "2024-03-01")
+        assertEquals(3, store.query(filter).size)
+
+        val march = directory.resolve("input-2024-03.kwstats")
+        march.appendText("\n" + march.readLines().last())
+        val reopened = store(directory)
+        val rows = reopened.query(filter.copy(planId = ""))
+        assertEquals(listOf("2024-02-29", "2024-03-01"), rows.map { it.day })
+        assertEquals(listOf(1L, 2L), rows.map { it.mappedCount })
+        assertTrue(rows.all { it.packageName == null })
+        assertEquals(0L, reopened.query(filter.copy(packageName = "")).single().mappedCount)
+    }
+
+    @Test
     fun corruptMonthlyShardIsArchivedAndDoesNotBlockNewInputRecords() = runBlocking {
         val directory = temporaryFolder.newFolder("input-corrupt")
         val damagedFile = File(directory, "input-${YearMonth.now()}.kwstats")

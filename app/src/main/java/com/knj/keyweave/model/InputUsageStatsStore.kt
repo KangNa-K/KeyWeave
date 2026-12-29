@@ -23,7 +23,6 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.time.YearMonth
-import java.util.Base64
 
 internal enum class InputUsageKind { PRESS, ROTARY_STEP, DIRECTION_STEP, MENU_SELECTION }
 
@@ -68,9 +67,8 @@ internal class InputUsageStatsStore(
     private var flushJob: Job? = null
 
     fun record(record: InputUsageRecord) {
-        require(LocalDate.parse(record.day).toString() == record.day) { "day must use yyyy-MM-dd format" }
-        require(record.hour in 0..23) { "hour must be between 0 and 23" }
         val key = InputUsageKey.from(record)
+        require(key.hour in 0..23) { "hour must be between 0 and 23" }
         synchronized(lock) {
             val counts = pending.getOrPut(key) { InputUsageCounts() }
             counts.count = Math.addExact(counts.count, 1L)
@@ -84,31 +82,19 @@ internal class InputUsageStatsStore(
             synchronized(lock) { cancelFlushLocked() }
             ensureDirectory()
             flushPendingLocked()
-            val today = LocalDate.now()
-            val firstDay = when (filter.range) {
-                UsageRange.TODAY -> today
-                UsageRange.DAYS_7 -> today.minusDays(6)
-                UsageRange.DAYS_30 -> today.minusDays(29)
-                UsageRange.YEAR_1 -> today.minusYears(1).plusDays(1)
-                UsageRange.CUSTOM -> LocalDate.parse(filter.startDay ?: today.toString())
-                UsageRange.ALL -> null
-            }
-            val lastDay = if (filter.range == UsageRange.CUSTOM) {
-                filter.endDay?.let(LocalDate::parse) ?: today
-            } else today
-            require(firstDay == null || firstDay <= lastDay) { "自定义统计日期范围无效" }
 
-            readAllLocked().values.asSequence()
-                .filter { row ->
-                    val day = LocalDate.parse(row.day)
-                    (firstDay == null || day in firstDay..lastDay) &&
-                        (filter.deviceId == null || row.deviceId == filter.deviceId) &&
-                        (filter.packageName == null || row.packageName == filter.packageName) &&
-                        (filter.profileId == null || row.profileId == filter.profileId) &&
-                        (filter.planId == null || row.planId == filter.planId)
+            val query = UsageQuery(filter)
+            val files = directory.listFiles() ?: throw IOException("Unable to list input usage statistics directory")
+            val rows = mutableListOf<InputUsageAggregate>()
+            files.filter { INPUT_SHARD_PATTERN.matches(it.name) }.sortedBy { it.name }.forEach { file ->
+                readShard(file).forEach { (key, counts) ->
+                    if (query.matches(key.day, key.deviceId, key.packageName, key.profileId, key.planId)) {
+                        rows.add(key.toAggregate(counts))
+                    }
                 }
-                .sortedWith(compareBy(InputUsageAggregate::day, InputUsageAggregate::hour, InputUsageAggregate::deviceId, InputUsageAggregate::controlId))
-                .toList()
+            }
+            rows.sortWith(compareBy(InputUsageAggregate::day, InputUsageAggregate::hour, InputUsageAggregate::deviceId, InputUsageAggregate::controlId))
+            rows
         }
     }
 
@@ -174,9 +160,8 @@ internal class InputUsageStatsStore(
     private fun flushPendingLocked() {
         val snapshot = synchronized(lock) { pending.mapValues { (_, counts) -> counts.copy() } }
         if (snapshot.isEmpty()) return
-        val months = snapshot.keys.map(InputUsageKey::month).distinct().sorted()
-        months.forEach { month ->
-            val monthRows = snapshot.filterKeys { it.month() == month }
+        val months = snapshot.entries.groupBy { it.key.month() }.toSortedMap()
+        months.forEach { (month, monthRows) ->
             val file = shardFile(month)
             val merged = readShard(file).toMutableMap()
             monthRows.forEach { (key, counts) ->
@@ -198,34 +183,12 @@ internal class InputUsageStatsStore(
         }
     }
 
-    private fun readAllLocked(): Map<InputUsageKey, InputUsageAggregate> {
-        val files = directory.listFiles() ?: throw IOException("Unable to list input usage statistics directory")
-        val result = linkedMapOf<InputUsageKey, InputUsageAggregate>()
-        files.mapNotNull { file -> INPUT_SHARD_PATTERN.matchEntire(file.name)?.let { it.groupValues[1] to file } }
-            .sortedBy { it.first }
-            .forEach { (_, file) ->
-                readShard(file).forEach { (key, counts) ->
-                    val previous = result[key]
-                    result[key] = key.toAggregate(InputUsageCounts(
-                        count = Math.addExact(previous?.count ?: 0L, counts.count),
-                        mappedCount = Math.addExact(previous?.mappedCount ?: 0L, counts.mappedCount),
-                    ))
-                }
-            }
-        return result
-    }
-
     private fun readShard(file: File): Map<InputUsageKey, InputUsageCounts> {
         if (file.absolutePath in unreadableShards) return emptyMap()
         return try {
-            val expectedMonth = requireNotNull(INPUT_SHARD_PATTERN.matchEntire(file.name)).groupValues[1]
-            YearMonth.parse(expectedMonth)
+            val month = YearMonth.parse(requireNotNull(INPUT_SHARD_PATTERN.matchEntire(file.name)).groupValues[1])
             val bytes = if (isAndroidRuntime()) AtomicFile(file).readFully() else Files.readAllBytes(file.toPath())
-            decodeShard(bytes).also { rows ->
-                require(rows.keys.all { it.month() == expectedMonth }) {
-                    "Input usage row does not belong to its monthly shard"
-                }
-            }
+            decodeShard(bytes, month)
         } catch (_: FileNotFoundException) {
             emptyMap()
         } catch (_: NoSuchFileException) {
@@ -236,26 +199,26 @@ internal class InputUsageStatsStore(
         }
     }
 
-    private fun decodeShard(bytes: ByteArray): Map<InputUsageKey, InputUsageCounts> {
+    private fun decodeShard(bytes: ByteArray, month: YearMonth): Map<InputUsageKey, InputUsageCounts> {
         val lines = bytes.decodeToString(throwOnInvalidSequence = true).split('\n')
         require(lines.firstOrNull() == FILE_HEADER) { "Unsupported input statistics format" }
+        val decoder = UsageShardDecoder(month)
         val rows = linkedMapOf<InputUsageKey, InputUsageCounts>()
         lines.drop(1).filter(String::isNotEmpty).forEach { line ->
             val fields = line.split('\t')
             require(fields.size == 12) { "Invalid input statistics row" }
             val key = InputUsageKey(
-                day = decode(fields[0]),
+                day = decoder.day(fields[0]),
                 hour = fields[1].toInt().also { require(it in 0..23) },
-                deviceId = decode(fields[2]),
-                deviceName = decode(fields[3]),
-                controlId = decode(fields[4]),
-                control = decode(fields[5]),
-                kind = decode(fields[6]),
-                packageName = decodeNullable(fields[7]),
-                profileId = decode(fields[8]),
-                planId = decodeNullable(fields[9]),
+                deviceId = decoder.decode(fields[2]),
+                deviceName = decoder.decode(fields[3]),
+                controlId = decoder.decode(fields[4]),
+                control = decoder.decode(fields[5]),
+                kind = decoder.decode(fields[6]),
+                packageName = decoder.decodeNullable(fields[7]),
+                profileId = decoder.decode(fields[8]),
+                planId = decoder.decodeNullable(fields[9]),
             )
-            require(LocalDate.parse(key.day).toString() == key.day)
             val counts = InputUsageCounts(fields[10].toLong(), fields[11].toLong())
             require(counts.count > 0 && counts.mappedCount in 0..counts.count)
             val previous = rows[key]
@@ -316,28 +279,20 @@ internal class InputUsageStatsStore(
         append(FILE_HEADER)
         rows.toSortedMap().forEach { (key, counts) ->
             append('\n')
-            append(encodeField(key.day)).append('\t')
+            append(encodeUsageField(key.day.toString())).append('\t')
             append(key.hour).append('\t')
-            append(encodeField(key.deviceId)).append('\t')
-            append(encodeField(key.deviceName)).append('\t')
-            append(encodeField(key.controlId)).append('\t')
-            append(encodeField(key.control)).append('\t')
-            append(encodeField(key.kind)).append('\t')
-            append(encodeNullable(key.packageName)).append('\t')
-            append(encodeField(key.profileId)).append('\t')
-            append(encodeNullable(key.planId)).append('\t')
+            append(encodeUsageField(key.deviceId)).append('\t')
+            append(encodeUsageField(key.deviceName)).append('\t')
+            append(encodeUsageField(key.controlId)).append('\t')
+            append(encodeUsageField(key.control)).append('\t')
+            append(encodeUsageField(key.kind)).append('\t')
+            append(encodeUsageField(key.packageName)).append('\t')
+            append(encodeUsageField(key.profileId)).append('\t')
+            append(encodeUsageField(key.planId)).append('\t')
             append(counts.count).append('\t')
             append(counts.mappedCount)
         }
     }
-
-    private fun encodeField(value: String) = "s" + Base64.getUrlEncoder().withoutPadding().encodeToString(value.encodeToByteArray())
-    private fun encodeNullable(value: String?) = value?.let(::encodeField) ?: "n"
-    private fun decode(value: String): String {
-        require(value.startsWith('s'))
-        return Base64.getUrlDecoder().decode(value.drop(1)).decodeToString(throwOnInvalidSequence = true)
-    }
-    private fun decodeNullable(value: String): String? = if (value == "n") null else decode(value)
 
     private fun isAndroidRuntime() = System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)
 
@@ -350,7 +305,7 @@ internal class InputUsageStatsStore(
 }
 
 private data class InputUsageKey(
-    val day: String,
+    val day: LocalDate,
     val hour: Int,
     val deviceId: String,
     val deviceName: String,
@@ -361,10 +316,10 @@ private data class InputUsageKey(
     val profileId: String,
     val planId: String?,
 ) : Comparable<InputUsageKey> {
-    fun month() = YearMonth.from(LocalDate.parse(day)).toString()
+    fun month() = YearMonth.from(day).toString()
 
     fun toAggregate(counts: InputUsageCounts) = InputUsageAggregate(
-        day, hour, deviceId, deviceName, controlId, control, kind, packageName, profileId, planId,
+        day.toString(), hour, deviceId, deviceName, controlId, control, kind, packageName, profileId, planId,
         counts.count, counts.mappedCount,
     )
 
@@ -384,7 +339,7 @@ private data class InputUsageKey(
 
     companion object {
         fun from(record: InputUsageRecord) = InputUsageKey(
-            record.day, record.hour, record.deviceId, record.deviceName, record.controlId, record.control,
+            parseUsageDay(record.day), record.hour, record.deviceId, record.deviceName, record.controlId, record.control,
             record.kind.name, record.packageName, record.profileId, record.planId,
         )
     }

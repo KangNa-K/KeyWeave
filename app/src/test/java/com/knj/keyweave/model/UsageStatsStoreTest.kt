@@ -90,6 +90,29 @@ class UsageStatsStoreTest {
     }
 
     @Test
+    fun customRangeMergesDuplicatesWithinEachMonthAndRejectsMisplacedRows() = runBlocking {
+        val directory = temporaryFolder.newFolder("custom-range")
+        val store = UsageStatsStore(directory, newScope())
+        val filter = UsageFilter(UsageRange.CUSTOM, startDay = "2024-02-29", endDay = "2024-03-01")
+        store.record(record(day = "2024-02-28"))
+        store.record(record(day = "2024-02-29"))
+        store.record(record(day = "2024-03-01"))
+        store.record(record(day = "2024-03-02"))
+        assertEquals(listOf("2024-02-29", "2024-03-01"), store.query(filter).map { it.day })
+
+        val february = directory.resolve("usage-2024-02.kwstats")
+        val duplicate = february.readLines().last()
+        february.appendText("\n$duplicate")
+        val march = directory.resolve("usage-2024-03.kwstats")
+        march.appendText("\n$duplicate")
+
+        val row = store.query(filter).single()
+        assertEquals("2024-02-29", row.day)
+        assertEquals(2L, row.successCount)
+        assertTrue(directory.listFiles().orEmpty().any { it.name.startsWith("${march.name}.corrupt-") })
+    }
+
+    @Test
     fun rangeAndDimensionFiltersExportAndClearWorkTogether() = runBlocking {
         val store = store()
         val today = LocalDate.now()

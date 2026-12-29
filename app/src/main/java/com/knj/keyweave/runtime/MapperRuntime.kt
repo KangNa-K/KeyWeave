@@ -1611,9 +1611,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (entry.identity.isMicro) microConsumed(entry, event, connection)?.let { return it }
         val press = HidPress(connection, if (event.scanCode > 0) event.scanCode else -keyCode)
         val gyroHold = gyroHolds[device.id]
-        val resolvedKeyCode = entry.identity.resolveHidKey(settings, signal)?.keyCode ?: keyCode
         if (gyroHold != null && gyroHold.selectionButtonCode != 0 &&
-            resolvedKeyCode == gyroHold.selectionButtonCode
+            (entry.identity.resolveHidKey(settings, signal)?.keyCode ?: keyCode) == gyroHold.selectionButtonCode
         ) {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0 && gyroSelectionPresses.add(press)) {
@@ -2111,9 +2110,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val linked = routing.settings.enabled && !capture && blocked == null && physical != null &&
             (device.id in overlayDevices || aliases.any { it in overlayDevices })
         if (linked && !repeat && routing.takeover(key, stamp, device, aliases)) {
-            if (!capture && blocked == null && !inspectingHid) {
-                recordInputUsage(device, input.control, usageKind ?: InputUsageKind.PRESS, physical?.packageName, mapped = false)
-            }
+            recordInputUsage(device, input.control, usageKind ?: InputUsageKind.PRESS, physical.packageName, mapped = false)
             pockRef.updateHighlight()
             return true
         }
@@ -2122,7 +2119,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val target = if (session == 0) physical else physical?.copy(overlaySession = session)
         val scopePackage = if (session == 0) target?.packageName else POCKREF_PACKAGE
         val decision = router.down(
-            input, stamp, repeat, device.id, scopePackage, blocked, capture, aliases,
+            key, stamp, repeat, device.id, scopePackage, blocked, capture, aliases,
             consumeUnavailable = session != 0,
         ) { rule ->
             if (rule.action is OutputAction.Q36MotionDial && device.joyConLayout() == null &&
@@ -2166,9 +2163,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             if (match.rule.action is OutputAction.Q36MotionDial ||
                 match.gestureRules.keys.any { it != TriggerGesture.PRESS } ||
                 match.rule.sendMode == SendMode.RELEASE || match.rule.sendMode == SendMode.AB) {
-                beginGesture(input.normalized(), stamp, match, target, device, diagnosticId)
+                beginGesture(key, stamp, match, target, device, diagnosticId)
             } else {
-                startGestureAction(input.normalized(), match.rule, target, diagnosticId, rotaryAt = rotaryAt, device = device)
+                startGestureAction(key, match.rule, target, diagnosticId, rotaryAt = rotaryAt, device = device)
             }
         }
         return match.consumed
@@ -2214,17 +2211,16 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             pockRef.updateHighlight()
             return true
         }
-        val up = router.up(input, stamp)
+        val up = router.up(key, stamp)
         stopReleasedMotionDials(up.released)
         if (up.released.isNotEmpty() && pockRef.routing.settings.enabled) {
             pockRef.routing.up(key, stamp)
             pockRef.updateHighlight()
         }
         up.released.forEach { released ->
-            val normalized = released.normalized()
-            val press = activeGestures[normalized] ?: return@forEach
-            if (normalized == input.normalized() && press.stamp != stamp) return@forEach
-            activeGestures.remove(normalized)
+            val press = activeGestures[released] ?: return@forEach
+            if (released == key && press.stamp != stamp) return@forEach
+            activeGestures.remove(released)
             press.holdJob?.cancel()
             if (!cancelled) finishGesture(press)
         }
@@ -2532,10 +2528,10 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             val source = stroke.source?.takeIf { it.appId == "pockref" } ?: return "请选择 PockRef 软件动作"
             execution.feedback?.start()
             var result = pockRef.execute(target.overlaySession, source.actionId)
-            if (stroke.mode == KeyMode.REPEAT && !waitForRelease(execution, stroke.holdDelayMs.toLong())) {
+            if (stroke.mode == KeyMode.REPEAT && !waitForRelease(execution, stroke.holdDelayMs)) {
                 while (result == PockRefLink.EXECUTED && hasFocus(target) && !execution.released.isCompleted) {
                     result = pockRef.execute(target.overlaySession, source.actionId)
-                    if (waitForRelease(execution, stroke.intervalMs.toLong())) break
+                    if (waitForRelease(execution, stroke.intervalMs)) break
                 }
             }
             return result

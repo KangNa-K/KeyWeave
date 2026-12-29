@@ -309,5 +309,26 @@ class RuleRouterTest {
         assertNull(router.down(button, 10, false, device, app).match.rule)
     }
 
+    @Test fun prefixPreviewAndReservationRespectOverridesAndCurrentAvailability() {
+        val identity = DeviceIdentity(device, "Keyboard", Transport.HID)
+        val prefix = InputControl.Key(43, 24)
+        val first = global.copy(trigger = Trigger(key, prefix))
+        val second = global.copy(id = "second", trigger = Trigger(InputControl.Key(30), prefix))
+        val passthrough = first.copy(id = "pass", packageName = app, action = OutputAction.Passthrough)
+        val disabled = second.copy(id = "menu", packageName = app, action = OutputAction.OpenMenu("missing"))
+        install(first, second, passthrough, disabled)
+
+        val input = button.copy(control = prefix.copy(scanCode = 0))
+        assertTrue(router.preview(identity, prefix, app).isEmpty())
+        assertFalse(router.down(input, 1, false, device, app).match.consumed)
+        router.up(input, 1)
+
+        val other = "com.example.reader"
+        assertEquals(listOf(first, second), router.preview(identity, prefix, other))
+        assertFalse(router.down(input, 2, false, device, other) { "offline" }.match.consumed)
+        router.up(input, 2)
+        assertTrue(router.down(input, 3, false, device, other) { if (it == first) "offline" else null }.match.consumed)
+    }
+
     private fun install(vararg rules: Rule) { router.updateProfile(Profile("test", "测试", rules = rules.toList())) }
 }

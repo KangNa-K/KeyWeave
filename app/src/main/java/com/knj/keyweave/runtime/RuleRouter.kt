@@ -14,7 +14,8 @@ import com.knj.keyweave.tourbox.TourBoxDeviceIdentity
 /** Accessed on the input thread. A consumed down continues to own its corresponding up. */
 internal class RuleRouter {
     data class Input(val connection: String, val control: InputControl) {
-        fun normalized() = copy(control = control.normalized())
+        fun normalized(): Input =
+            if (control is InputControl.Key && control.scanCode != 0) copy(control = control.normalized()) else this
     }
 
     data class Match(
@@ -43,43 +44,30 @@ internal class RuleRouter {
         connection: String? = null,
     ): List<Rule> {
         val key = control.normalized()
-        val effective = index.effective(device.id, scope.orEmpty(), device.ruleAliases())
-        val activePrefix = connection?.let { activeConnection ->
-            pressed.asSequence().filter { (candidate, press) ->
-                if (candidate.connection != activeConnection || candidate.control == key || !press.reservedPrefix) {
-                    return@filter false
-                }
-                val trigger = when (val prefix = candidate.control) {
-                    is InputControl.Key -> Trigger(key, prefix)
-                    is InputControl.TourBox -> Trigger(key, tourBoxPrefix = prefix)
-                }
-                trigger in effective
-            }.maxByOrNull { (_, press) -> press.stamp }?.key
-        }
-        if (activePrefix != null) {
-            val trigger = when (val prefix = activePrefix.control) {
-                is InputControl.Key -> Trigger(key, prefix)
-                is InputControl.TourBox -> Trigger(key, tourBoxPrefix = prefix)
-            }
-            val candidates = effective[trigger].orEmpty()
-            val passthrough = candidates[TriggerGesture.PRESS]
-                ?.takeIf { it.action == OutputAction.Passthrough }
-            if (passthrough != null) return listOf(passthrough)
-            return candidates.values.filter { it.action != OutputAction.Passthrough }
-        }
-        val direct = effective[Trigger(key)]
-        if (direct != null) {
-            val press = direct[TriggerGesture.PRESS]
-            if (press?.action == OutputAction.Passthrough) return listOf(press)
-            return direct.values.filter { it.action != OutputAction.Passthrough }
-        }
-        return effective.filterKeys { it.prefixControl == key }.values.flatMap { gestures ->
-            gestures.values.filter { it.action != OutputAction.Passthrough }
-        }
+        val rules = index.effective(device.id, scope.orEmpty(), device.ruleAliases())
+        val prefix = activePrefix(connection, key, rules)
+        val candidates = rules.byTrigger[trigger(key, prefix)] ?: return rules.byPrefix[key].orEmpty().toList()
+        val press = candidates[TriggerGesture.PRESS]
+        if (press?.action == OutputAction.Passthrough) return listOf(press)
+        return candidates.values.filter { it.action != OutputAction.Passthrough }
+    }
+
+    private fun trigger(key: InputControl, prefix: Input?): Trigger = when (val control = prefix?.control) {
+        is InputControl.Key -> Trigger(key, control)
+        is InputControl.TourBox -> Trigger(key, tourBoxPrefix = control)
+        null -> Trigger(key)
+    }
+
+    private fun activePrefix(connection: String?, key: InputControl, rules: EffectiveRules): Input? {
+        if (connection == null || pressed.isEmpty()) return null
+        return pressed.asSequence().filter { (candidate, press) ->
+            press.reservedPrefix && candidate.connection == connection && candidate.control != key &&
+                trigger(key, candidate) in rules.byTrigger
+        }.maxByOrNull { (_, press) -> press.stamp }?.key
     }
 
     fun hasMenu(device: DeviceIdentity, packageName: String): Boolean =
-        index.effective(device.id, packageName, device.ruleAliases()).values.any { candidates ->
+        index.effective(device.id, packageName, device.ruleAliases()).byTrigger.values.any { candidates ->
             candidates[TriggerGesture.PRESS]?.action != OutputAction.Passthrough &&
                 candidates.values.any { rule -> rule.actions.any { it is OutputAction.OpenMenu } }
         }
@@ -119,8 +107,13 @@ internal class RuleRouter {
         val existing = pressed[input] ?: return Up(false, emptyList())
         if (existing.stamp != stamp) return Up(existing.match.consumed, emptyList())
         pressed.remove(input)
-        val linked = pressed.filterValues { it.match.prefix == input }.keys
-        return Up(existing.match.consumed, listOf(input) + linked, existing.match)
+        val released = buildList {
+            add(input)
+            for ((candidate, press) in pressed) {
+                if (press.match.prefix == input) add(candidate)
+            }
+        }
+        return Up(existing.match.consumed, released, existing.match)
     }
 
     fun disarm() {
@@ -141,15 +134,8 @@ internal class RuleRouter {
     ): Pair<Match, Boolean> {
         val key = input.control
         val rules = index.effective(deviceId, packageName, aliases)
-        fun chordWith(prefix: InputControl): Trigger = when (prefix) {
-            is InputControl.Key -> Trigger(key, prefix)
-            is InputControl.TourBox -> Trigger(key, tourBoxPrefix = prefix)
-        }
-        val prefix = pressed.asSequence().filter { (candidate, press) ->
-            candidate.connection == input.connection && candidate != input && press.reservedPrefix &&
-                chordWith(candidate.control) in rules
-        }.maxByOrNull { (_, press) -> press.stamp }?.key
-        val candidates = prefix?.let { rules[chordWith(it.control)] } ?: rules[Trigger(key)]
+        val prefix = activePrefix(input.connection, key, rules)
+        val candidates = rules.byTrigger[trigger(key, prefix)]
         if (candidates != null) {
             val passthrough = candidates[TriggerGesture.PRESS]
                 ?.takeIf { it.action == OutputAction.Passthrough }
@@ -165,25 +151,34 @@ internal class RuleRouter {
                 return Match(rule, prefix, consumed = true, reason = "已命中", gestureRules = gestureRules) to false
             }
         }
-        val reserves = rules.any { (trigger, candidates) -> trigger.prefixControl == key &&
-            candidates.values.any { it.action != OutputAction.Passthrough && (consumeUnavailable || unavailable(it) == null) } }
+        val reserves = rules.byPrefix[key].orEmpty().any { consumeUnavailable || unavailable(it) == null }
         return Match(null, consumed = reserves, reason = if (reserves) "等待组合键" else "未匹配规则") to reserves
     }
+
+    private class EffectiveRules(
+        val byTrigger: Map<Trigger, Map<TriggerGesture, Rule>>,
+        val byPrefix: Map<InputControl, List<Rule>>,
+    )
 
     private class RuleIndex(profile: Profile?) {
         private val enabledMenus = profile?.menus.orEmpty().filter { it.enabled }.mapTo(hashSetOf()) { it.id }
         private val byDevice = profile?.rules.orEmpty().filter { it.enabled }.groupBy { it.deviceId }
             .mapValues { (_, rules) ->
                 rules.groupBy { it.packageName }.mapValues { (_, scoped) ->
-                    scoped.groupBy { it.trigger.copy(gesture = TriggerGesture.PRESS).normalized() }
-                        .mapValues { (_, matching) -> matching.associateBy { it.trigger.gesture } }
+                    val byTrigger = mutableMapOf<Trigger, MutableMap<TriggerGesture, Rule>>()
+                    for (rule in scoped) {
+                        val trigger = rule.trigger.physical().normalized()
+                        byTrigger.getOrPut(trigger) { mutableMapOf() }[rule.trigger.gesture] = rule
+                    }
+                    byTrigger
                 }
             }
-        private val cache = mutableMapOf<Pair<List<String>, String>, Map<Trigger, Map<TriggerGesture, Rule>>>()
+        private val cache = mutableMapOf<Pair<List<String>, String>, EffectiveRules>()
+        private val empty = EffectiveRules(emptyMap(), emptyMap())
 
-        fun effective(device: String, packageName: String, aliases: List<String>): Map<Trigger, Map<TriggerGesture, Rule>> {
+        fun effective(device: String, packageName: String, aliases: List<String>): EffectiveRules {
             if (aliases.isEmpty()) {
-                val scopes = byDevice[device] ?: return emptyMap()
+                val scopes = byDevice[device] ?: return empty
                 val global = scopes[null].orEmpty()
                 val overrides = scopes[packageName] ?: return cache.getOrPut(listOf(device) to "") {
                     activeGestures(global)
@@ -200,14 +195,25 @@ internal class RuleRouter {
         }
 
         // Resolve overrides first so disabling an app menu cannot expose a hidden global action.
-        private fun activeGestures(rules: Map<Trigger, Map<TriggerGesture, Rule>>) =
-            rules.mapValues { (_, gestures) ->
-                gestures.filterValues { rule ->
-                    rule.actions.all { action ->
-                        action !is OutputAction.OpenMenu || action.menuId in enabledMenus
-                    }
+        private fun activeGestures(rules: Map<Trigger, Map<TriggerGesture, Rule>>): EffectiveRules {
+            val byTrigger = mutableMapOf<Trigger, Map<TriggerGesture, Rule>>()
+            val byPrefix = mutableMapOf<InputControl, MutableList<Rule>>()
+            for ((trigger, gestures) in rules) {
+                val active = gestures.filterValues { rule ->
+                    menuEnabled(rule.action) && rule.extraActions.all(::menuEnabled)
                 }
-            }.filterValues { it.isNotEmpty() }
+                if (active.isEmpty()) continue
+                byTrigger[trigger] = active
+                val prefix = trigger.prefixControl ?: continue
+                active.values.filterTo(byPrefix.getOrPut(prefix) { mutableListOf() }) {
+                    it.action != OutputAction.Passthrough
+                }
+            }
+            return EffectiveRules(byTrigger, byPrefix)
+        }
+
+        private fun menuEnabled(action: OutputAction): Boolean =
+            action !is OutputAction.OpenMenu || action.menuId in enabledMenus
 
         private fun merge(
             global: Map<Trigger, Map<TriggerGesture, Rule>>,

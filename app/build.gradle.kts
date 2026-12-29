@@ -29,8 +29,8 @@ android {
         // KeyWeave is distributed under GPL-3.0-or-later.
         minSdk = 30
         targetSdk = 36
-        versionCode = requestedVersionCode.getOrElse(74)
-        versionName = "1.9.10"
+        versionCode = requestedVersionCode.getOrElse(75)
+        versionName = "1.9.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {
