@@ -1,8 +1,8 @@
 {
-  "versionCode": 75,
-  "versionName": "1.9.11",
-  "sha256": "b1aa1cbce4bca39dd60692fb9612ebe38ebd80c1fa2bed9aedf65a2041643be8",
-  "size": 2515575,
-  "notes": "# KeyWeave 1.9.11\n\n- 新增 Joy-Con 震动反馈，可按设备配置。\n- 完善 Joy-Con 体感校准、方向设置和映射编辑。\n- 加快按键规则查找、组合键前缀匹配和用量统计查询。\n\n## 完整对应源码\n\nKeyWeave 1.9.11 源码按 GPL-3.0-or-later 许可发布：https://github.com/KangNa-K/KeyWeave/tree/source-v1.9.11\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/961811898"
+  "versionCode": 76,
+  "versionName": "1.9.12",
+  "sha256": "02d229a92edeca8df32a0c18eca942304493aab310a7b7dd9b0e43a1ad2a5751",
+  "size": 2517983,
+  "notes": "# KeyWeave 1.9.12\n\n- Joy-Con 默认使用「清脆刻度」震动。首次输出稍重，连发和体感旋钮的后续输出更轻、更短。\n- 左右手柄可分别关闭震动、调节强度或选用自定义时长。震动设置支持用当前选项测试单击与连发。\n- 修复单击与双击共用按键时首拍漏震，以及多个映射共用输出键时重复震动的问题。连发震动跟随实际发送的按键事件。\n\n## 完整对应源码\n\nKeyWeave 1.9.12 源码按 GPL-3.0-or-later 许可发布：https://github.com/KangNa-K/KeyWeave/tree/source-v1.9.12\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/962038932"
 }
