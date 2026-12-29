@@ -5,6 +5,7 @@ import android.system.Os
 import android.system.OsConstants
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.isMicro
+import com.knj.keyweave.model.isQ37Pro
 import com.knj.keyweave.model.JoyConDirections
 import com.knj.keyweave.model.JoyConEdge
 import com.knj.keyweave.model.isLeftJoyCon
@@ -52,7 +53,8 @@ internal class ShellInputProbe(
     private val launch: (List<String>) -> Process = { ProcessBuilder(it).redirectErrorStream(true).start() },
 ) : Closeable {
     private val joyCon = if (wheelsOnly) device.joyConLayout() else null
-    private val readStick = stickOnly || joyCon != null
+    private val q37Pro = wheelsOnly && device.isQ37Pro
+    private val readStick = stickOnly || joyCon != null || q37Pro
     private val processes = mutableSetOf<Process>()
     private val joyConPresses = ConcurrentHashMap<Int, Long>()
     private var started = false
@@ -103,7 +105,7 @@ internal class ShellInputProbe(
                     return@thread
                 }
                 val nodes = when {
-                    joyCon != null -> target.nodes.filter { it.isStickCandidate }
+                    joyCon != null || q37Pro -> target.nodes.filter { it.isStickCandidate }
                     stickOnly -> target.nodes.filter { it.isStickCandidate || it.isQ36RelativeStickCandidate }
                     gyroOnly -> target.nodes.filter { it.isMotionSensor }
                     else -> target.nodes
@@ -192,7 +194,7 @@ internal class ShellInputProbe(
                 timeout.cancel()
                 val paths = selectedNodes.joinToString { it.path }
                 if (!gyroOnly && !stickOnly) {
-                    if (joyCon != null) {
+                    if (joyCon != null || q37Pro) {
                         val anchor = selectedNodes.singleOrNull()
                         val runtimeId = target.readerId
                         val instance = target.joyConSysfsPath
@@ -268,17 +270,28 @@ internal class ShellInputProbe(
             reader.use {
                 val micro = if (wheelsOnly && device.isMicro) MicroFrames(::emit) else null
                 val wheels = if (wheelsOnly) WheelFrames(::emit) else null
-                val directions = JoyConDirections()
-                val onPair: ((Boolean, Float, Float) -> Unit)? = joyCon?.let { layout ->
-                    { right, x, y ->
-                        idleSleep?.stick(right, x, y)
-                        val useRight = layout.isRightJoyCon || (!layout.isLeftJoyCon && right)
-                        if (additionalStickPairs.isEmpty() || right == useRight) {
-                            directions.update(useRight, x, y) { slot, down ->
+                val directions = JoyConDirections(singleDirection = q37Pro)
+                val joyConLayout = joyCon
+                val onPair: ((Boolean, Float, Float) -> Unit)? = when {
+                    joyConLayout != null -> {
+                        { right, x, y ->
+                            idleSleep?.stick(right, x, y)
+                            val useRight = joyConLayout.isRightJoyCon || (!joyConLayout.isLeftJoyCon && right)
+                            if (additionalStickPairs.isEmpty() || right == useRight) {
+                                directions.update(useRight, x, y) { slot, down ->
+                                    emit("JOY:$slot:${if (down) 1 else 0}")
+                                }
+                            }
+                        }
+                    }
+                    q37Pro -> {
+                        { right, x, y ->
+                            directions.update(right, x, y) { slot, down ->
                                 emit("JOY:$slot:${if (down) 1 else 0}")
                             }
                         }
                     }
+                    else -> null
                 }
                 val stick = stickAxes?.let { StickFrames(it, ::emit, stickAxisCodes, additionalStickPairs, onPair) }
                 if (idleSleep != null) {

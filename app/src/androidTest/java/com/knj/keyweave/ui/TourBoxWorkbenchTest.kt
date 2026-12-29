@@ -80,15 +80,25 @@ class TourBoxWorkbenchTest {
     }
 
     @Test
-    fun physicalTourBoxPressOpensTheMatchingBindingDetail() {
+    fun mouseDragSettingsAreReachableFromTheWorkbenchHeader() {
+        var opened = false
+        showWorkbench { opened = true }
+
+        compose.onNode(hasTestTag("tourBoxMouseDragSettings")).assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(true, opened) }
+    }
+
+    @Test
+    fun physicalTourBoxPressAndChordOpenTheMatchingDetailForEveryModel() {
+        val model = mutableStateOf(TourBoxDiagramModel.ELITE)
+        val press = mutableStateOf<TourBoxPress?>(null)
         compose.setContent {
             var selected by remember { mutableStateOf<TourBoxControl?>(null) }
             var prefix by remember { mutableStateOf<TourBoxControl?>(null) }
-            var press by remember { mutableStateOf<TourBoxPress?>(null) }
 
             MaterialTheme {
                 TourBoxWorkbench(
-                    model = TourBoxDiagramModel.ELITE,
+                    model = model.value,
                     rows = emptyList(),
                     selected = selected,
                     selectedPrefix = prefix,
@@ -100,27 +110,33 @@ class TourBoxWorkbenchTest {
                     canConfigure = true,
                     connected = true,
                     pressedControls = emptySet(),
-                    physicalSelection = press,
+                    physicalSelection = press.value,
                     editing = false,
                     onConnectDevice = {},
                     onTuneWheel = null,
-                    onEditControl = { _, _, _ -> },
+                    onEditControl = { control, selectedPrefix, gesture ->
+                        editRequests += EditRequest(control, selectedPrefix, gesture)
+                    },
                     onRule = {},
                     onOverviewVisible = {},
                 )
             }
 
-            androidx.compose.runtime.LaunchedEffect(Unit) {
-                press = TourBoxPress(
-                    deviceId = "tourbox-ble",
-                    control = InputControl.TourBox(TOP.code, TOP.rotary),
-                    prefix = null,
-                    sequence = 1,
-                )
-            }
         }
-
-        assertDetail("Top 顶键")
+        val top = InputControl.TourBox(TOP.code)
+        val short = InputControl.TourBox(SHORT.code)
+        TourBoxDiagramModel.entries.forEachIndexed { index, current ->
+            val single = TourBoxPress("tourbox", top, prefix = null, sequence = index * 2L + 1)
+            compose.runOnIdle {
+                model.value = current
+                press.value = single
+            }
+            assertDetail("Top 顶键")
+            compose.runOnIdle { press.value = single.copy(control = short, prefix = top, sequence = single.sequence + 1) }
+            assertDetail("Top 顶键 → Short 短键")
+            addPressBinding()
+        }
+        assertEditRequests(TourBoxDiagramModel.entries.map { EditRequest(SHORT, TOP, TriggerGesture.PRESS) })
     }
 
     @Test
@@ -212,7 +228,7 @@ class TourBoxWorkbenchTest {
         assertEditRequests(listOf(EditRequest(KNOB_CCW, SHORT, TriggerGesture.PRESS)))
     }
 
-    private fun showWorkbench() {
+    private fun showWorkbench(onMouseDrags: () -> Unit = {}) {
         compose.setContent {
             var selected by remember { mutableStateOf<TourBoxControl?>(null) }
             var prefix by remember { mutableStateOf<TourBoxControl?>(null) }
@@ -240,6 +256,7 @@ class TourBoxWorkbenchTest {
                     },
                     onRule = {},
                     onOverviewVisible = {},
+                    onMouseDrags = onMouseDrags,
                 )
             }
         }

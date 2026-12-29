@@ -4,6 +4,7 @@ import android.util.AtomicFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
@@ -63,8 +64,14 @@ class ConfigStore(directory: File) {
         private val json = Json {
             prettyPrint = true
             encodeDefaults = true
+            ignoreUnknownKeys = true
         }
         fun encode(config: MappingConfig): String = json.encodeToString(config)
+        fun decodeBackup(contents: String): MappingConfig {
+            val root = json.parseToJsonElement(contents).jsonObject
+            require("profiles" in root) { "文件不是有效的 KeyWeave 备份。" }
+            return decode(contents)
+        }
         fun decode(contents: String): MappingConfig {
             val config = json.decodeFromString<MappingConfig>(contents)
             if (config.version !in 1..4) return config.also(ConfigValidation::validate)

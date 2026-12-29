@@ -6,6 +6,7 @@ import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SENT
 import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SHARED
 import com.knj.keyweave.bridge.modifierMask
 import com.knj.keyweave.model.isMicro
+import com.knj.keyweave.model.isJoyCon2Ble
 import com.knj.keyweave.model.JoyConDirections
 import com.knj.keyweave.model.JoyConEdge
 import com.knj.keyweave.model.isLeftJoyCon
@@ -26,11 +27,13 @@ import com.knj.keyweave.model.withDeviceDefault
 import com.knj.keyweave.model.HidMode
 import com.knj.keyweave.model.isQ36ProKMode
 import com.knj.keyweave.model.isQ36ProXMode
+import com.knj.keyweave.model.isQ37Pro
 import com.knj.keyweave.model.slotKey
 import com.knj.keyweave.model.q36SignalForSlot
 import com.knj.keyweave.protocol.probeUsb
 import com.knj.keyweave.protocol.observeQ36Input
 import com.knj.keyweave.protocol.Q36VendorInputCodec
+import com.knj.keyweave.runtime.joycon2.JoyCon2BleManager
 import com.knj.keyweave.ui.UiHidSignal
 import com.knj.keyweave.ui.PadRotation
 import com.knj.keyweave.ui.padDiagram
@@ -54,6 +57,7 @@ import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.KeyMode
 import com.knj.keyweave.model.MacroStep
+import com.knj.keyweave.model.MouseDragAnchor
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.MenuEntry
 import com.knj.keyweave.model.UsageRecord
@@ -70,6 +74,7 @@ import com.knj.keyweave.model.TriggerGesture
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
 import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.TourBoxMouseDragBinding
 import com.knj.keyweave.model.PlanBarPosition
 import com.knj.keyweave.model.PlanBarSettings
 import com.knj.keyweave.model.plansFor
@@ -83,6 +88,7 @@ import com.knj.keyweave.overlay.ActionFeedbackOverlay
 import com.knj.keyweave.overlay.StylusMonitor
 import com.knj.keyweave.touch.TouchRecorder
 import com.knj.keyweave.touch.TouchReplayer
+import com.knj.keyweave.touch.MouseDragOriginPicker
 import com.knj.keyweave.tourbox.TourBoxManager
 import com.knj.keyweave.ui.UiDiagnostic
 import com.knj.keyweave.ui.UiLearnedInput
@@ -199,6 +205,15 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private var menuGyro: GyroHold? = null
     private val gyroHolds = mutableMapOf<Int, GyroHold>()
     private val gyroReaders = mutableMapOf<Int, java.io.Closeable>()
+    private class GyroMouseHold(
+        val input: RuleRouter.Input,
+        val motion: GyroMotion,
+        val target: WindowTarget,
+    ) {
+        var dispatcher: LatestMotionFrameDispatcher? = null
+    }
+    private val gyroMouseHolds = mutableMapOf<Int, GyroMouseHold>()
+    private val gyroMouseReaders = mutableMapOf<Int, java.io.Closeable>()
     private class MenuJoystick(
         val entry: HidDevices.Entry,
         val target: WindowTarget,
@@ -296,10 +311,32 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             heldKeys = inspectedKeys.values.mapNotNull { (id, key) -> key.takeIf { id == deviceId } }.toSet(),
         )
         hidSignal.value = signal
-        if (down && !repeat) recentHidPress.value = signal
+        if (down && !repeat) {
+            val heldOnConnection = inspectedKeys.asSequence()
+                .filter { (press, value) -> press.connection == connection && value.first == deviceId }
+                .map { it.value.second }
+                .toSet()
+            recentHidPress.value = signal.copy(heldKeys = heldOnConnection)
+        }
     }
 
     val bridge = KeyboardBridge(context, scope)
+    private val mouseDragPort: BridgeMouseDragPort = BridgeMouseDragPort(bridge) { token: Long, stage: MouseDragPortFailure ->
+        mouseDrag.onPortFailure(token, stage)
+    }
+    private val mouseDrag: TourBoxMouseDragController = TourBoxMouseDragController(
+        density = appContext.resources.displayMetrics.density,
+        port = mouseDragPort,
+        onNotice = ::showMouseDragNotice,
+    )
+    private val gyroMouseDragPort: BridgeMouseDragPort = BridgeMouseDragPort(bridge) { token: Long, stage: MouseDragPortFailure ->
+        gyroMouseDrag.onPortFailure(token, stage)
+    }
+    private val gyroMouseDrag: GyroMouseDragController = GyroMouseDragController(
+        density = appContext.resources.displayMetrics.density,
+        port = gyroMouseDragPort,
+        onNotice = ::showMouseDragNotice,
+    )
     private val stylus = StylusMonitor(scope)
     private var menuWindow: MenuOverlay? = null
     private var menuRequest: Job? = null
@@ -310,12 +347,32 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private var feedbackWindow: ActionFeedbackOverlay? = null
     private var presetToast: android.widget.Toast? = null
     val hid = HidDevices(context, ::loseConnection)
-    val joyConFeedback = JoyConFeedback(context, scope, bridge, hid, store.config)
+    private val joyCon2 = JoyCon2BleManager(
+        context = context,
+        scope = scope,
+        config = store.config,
+        onDevicesChanged = { devices ->
+            hid.setExternalDevices(devices)
+        },
+        onButton = { device, signal, down ->
+            handleJoyCon2Input(device, signal, down)
+        },
+        onStatus = { id, message ->
+            message?.let { joyConSleepStatus.value += id to it }
+        },
+    )
+    val joyConFeedback = JoyConFeedback(context, scope, bridge, hid, store.config, joyCon2)
     val tourBox = TourBoxManager(context, ::handleTourBox, ::loseTourBox) {
         store.config.value.tourBoxHaptics
     }
 
-    private data class LearnRequest(val filter: String?, val probe: Boolean, val raw: Boolean, val result: CompletableDeferred<UiLearnedInput>)
+    private data class LearnRequest(
+        val filter: String?,
+        val probe: Boolean = false,
+        val raw: Boolean = false,
+        val chord: HidChordCapture? = null,
+        val result: CompletableDeferred<UiLearnedInput> = CompletableDeferred(),
+    )
     private fun joyConPulse(input: RuleRouter.Input): JoyConPulse? =
         hid.entries.value.firstOrNull {
             HidDevices.connection(it.runtimeId) == input.connection && it.identity.joyConLayout() != null
@@ -387,6 +444,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             bridge.state.collect { state ->
                 refreshWheels()
                 if (state != KeyboardBridge.State.READY) {
+                    mouseDrag.cancelAll()
+                    gyroMouseDrag.cancelAll()
+                    stopGyroMouseDragHolds()
                     stopGyroHolds()
                     motionDials.keys.toList().forEach(::stopMotionDial)
                     closeMenu()
@@ -409,6 +469,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     fun attach(service: MapperAccessibilityService) {
         if (this.service !== service) this.service?.let(::detach)
         this.service = service
+        joyCon2.start()
         closeDeviceDiagram()
         configureLink(store.config.value)
         mutableAccessibility.value = true
@@ -422,6 +483,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (this.service !== service) return
         cancelLearn()
         service.recorder.cancel()
+        service.originPicker.cancel()
         stopActions()
         presetToast?.cancel()
         presetToast = null
@@ -431,16 +493,22 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         feedbackWindow = null
         closeDeviceDiagram()
         this.service = null
+        joyCon2.stop()
         refreshUsbButtons()
         pockRef.configure(PockRefLinkSettings())
         mutableFocus.value = null
         mutableAccessibility.value = false
     }
 
+    fun startJoyCon2() = joyCon2.start()
+
+    fun stopJoyCon2() = joyCon2.stop()
+
     fun interrupt(service: MapperAccessibilityService) {
         if (this.service !== service) return
         stopActions()
         service.recorder.cancel()
+        service.originPicker.cancel()
     }
 
     private fun closeDeviceDiagram() {
@@ -468,6 +536,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             }
             is OutputAction.Macro -> "键盘宏"
             is OutputAction.Q36MotionDial -> "体感旋钮"
+            is OutputAction.GyroMouseDrag -> "体感鼠标"
             is OutputAction.Touch -> "触屏动作"
             is OutputAction.System -> action.action.displayName
             is OutputAction.OpenMenu -> profile.menus.firstOrNull { it.id == action.menuId }?.name ?: "工具轮"
@@ -522,6 +591,27 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         overlay.show(feedbackText, successful, target.bounds, settings.durationMs)
     }
 
+    private fun mouseDragCapabilityReady(): Boolean = Build.VERSION.SDK_INT >= 34 &&
+        service != null && bridge.state.value == KeyboardBridge.State.READY && bridge.lease() != null
+
+    private fun showMouseDragNotice(notice: MouseDragNotice) {
+        val message = when (notice) {
+            MouseDragNotice.MISSING_ORIGIN -> "当前应用还没有鼠标模拟起点，请在映射编辑器中拾取"
+            MouseDragNotice.ORIGIN_INVALID -> "拖拽起点不适用于当前窗口尺寸，请重新拾取起点"
+            MouseDragNotice.UNSUPPORTED -> "模拟鼠标拖拽需要 Android 14 或更新版本、Shizuku 和无障碍服务"
+            MouseDragNotice.TARGET_CHANGED -> "目标窗口已切换，鼠标拖拽已取消"
+            MouseDragNotice.START_FAILED -> "无法开始鼠标拖拽，请确认 Shizuku 已连接且目标应用在前台"
+            MouseDragNotice.MOVE_FAILED -> "鼠标拖拽已中断，请松开按键后重试"
+            MouseDragNotice.END_FAILED -> "鼠标拖拽释放未确认，请留意目标应用是否仍按住鼠标键"
+        }
+        android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun WindowTarget.toMouseDragWindow() = MouseDragWindow(
+        packageName, windowId, uid, layout,
+        touchBounds.left, touchBounds.top, touchBounds.width(), touchBounds.height(),
+    )
+
     fun toggleDeviceDiagram(diagram: DeviceDiagram, device: DeviceIdentity? = null) {
         val endpoint = service ?: return
         val sameDiagram = visibleDiagramKey.value == diagram.key
@@ -549,6 +639,10 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     fun onFocusEvent() {
         val next = service?.resolveFocus()
         val old = focus.value
+        if (old != next) {
+            mouseDrag.onFocusChanged(next?.toMouseDragWindow())
+            gyroMouseDrag.onFocusChanged(next?.toMouseDragWindow())
+        }
         if (old != null && !old.sameWindow(next)) stopActions()
         mutableFocus.value = next
         if (old?.packageName != next?.packageName) {
@@ -571,6 +665,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             stylus.observe(null)
             service?.recorder?.onTargetChanged()
             service?.replayer?.onTargetChanged()
+            service?.originPicker?.onTargetChanged()
             refreshStylus()
         }
         refreshPlanBar()
@@ -1049,8 +1144,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val desired = entries.filter { entry ->
             val id = entry.identity.id
             val settings = config.hidSettings[id] ?: defaultHid
-            active && settings.mode != HidMode.USB_BUTTONS && entries.count { it.identity.id == id } == 1 &&
-                (entry.identity.joyConLayout() != null || entry.identity.readMicroKeys(settings) || inspectingHid || learnRequest != null || config.activeProfile.rules.any {
+            active && !entry.identity.isJoyCon2Ble && settings.mode != HidMode.USB_BUTTONS &&
+                entries.count { it.identity.id == id } == 1 &&
+                (entry.identity.joyConLayout() != null || entry.identity.isQ37Pro || entry.identity.readMicroKeys(settings) || inspectingHid || learnRequest != null || config.activeProfile.rules.any {
                     it.enabled && it.deviceId == id && it.trigger.control.isRotation
                 } || settings.mode == HidMode.AUTO && settings.bindings.any { it.signal.isRotation })
         }
@@ -1081,7 +1177,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                         if (device.supportsJoyConSleep && settings.joyConSleep.enabled) {
                             joyConSleepStatus.value += device.id to message
                         }
-                        if (device.readMicroKeys(settings) || device.joyConLayout() != null) {
+                        if (device.readMicroKeys(settings) || device.joyConLayout() != null || device.isQ37Pro) {
                             if (device.readMicroKeys(settings)) hidReaderStatus.value += device.id to message
                             scope.launch {
                                 delay(5000)
@@ -1132,6 +1228,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
 
     fun reevaluateJoyConSleepOnWake() {
         joyConReaders.forEach { refreshJoyConSleep(it, onWake = true) }
+        joyCon2.recheckIdleOnWake()
     }
 
     private fun refreshJoyConSleep(entry: HidDevices.Entry, onWake: Boolean = false) {
@@ -1148,7 +1245,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (!activityInspectingHid || !event.isFromSource(InputDevice.SOURCE_JOYSTICK)) return false
         val device = event.device ?: return false
         val entry = hid.connectedFor(device) ?: return false
-        val layout = entry.identity.joyConLayout() ?: return false
+        val layout = entry.identity.joyConLayout()
+        val q37 = entry.identity.isQ37Pro
+        if (layout == null && !q37) return false
         if (!hid.permitted(entry) || store.config.value.paused ||
             store.config.value.hidSettings[entry.identity.id]?.mode == HidMode.USB_BUTTONS) return false
         if (entry in joyConReaders) return true
@@ -1157,7 +1256,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             return true
         }
         if (event.actionMasked != MotionEvent.ACTION_MOVE) return false
-        val directions = foregroundSticks.getOrPut(entry) { JoyConDirections() }
+        val directions = foregroundSticks.getOrPut(entry) { JoyConDirections(singleDirection = q37) }
         fun has(axis: Int) = device.getMotionRange(axis, InputDevice.SOURCE_JOYSTICK) != null
         fun sample(right: Boolean, x: Int, y: Int) {
             directions.update(right, event.getAxisValue(x), event.getAxisValue(y)) { slot, down ->
@@ -1165,14 +1264,14 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             }
         }
         val hasLeft = has(MotionEvent.AXIS_X) && has(MotionEvent.AXIS_Y)
-        if (hasLeft && !layout.isRightJoyCon) sample(false, MotionEvent.AXIS_X, MotionEvent.AXIS_Y)
-        if (!layout.isLeftJoyCon) {
+        if (hasLeft && (q37 || layout?.isRightJoyCon != true)) sample(false, MotionEvent.AXIS_X, MotionEvent.AXIS_Y)
+        if (q37 || layout?.isLeftJoyCon != true) {
             when {
                 has(MotionEvent.AXIS_Z) && has(MotionEvent.AXIS_RZ) ->
                     sample(true, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ)
                 has(MotionEvent.AXIS_RX) && has(MotionEvent.AXIS_RY) ->
                     sample(true, MotionEvent.AXIS_RX, MotionEvent.AXIS_RY)
-                layout.isRightJoyCon && hasLeft -> sample(true, MotionEvent.AXIS_X, MotionEvent.AXIS_Y)
+                layout?.isRightJoyCon == true && hasLeft -> sample(true, MotionEvent.AXIS_X, MotionEvent.AXIS_Y)
             }
         }
         return true
@@ -1345,7 +1444,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         refreshWheels()
         val config = store.config.value
         val desired = hid.entries.value.filter { entry ->
-            service != null && !config.paused && config.hidSettings[entry.identity.id]?.mode == HidMode.USB_BUTTONS &&
+            service != null && !entry.identity.isJoyCon2Ble && !config.paused &&
+                config.hidSettings[entry.identity.id]?.mode == HidMode.USB_BUTTONS &&
                 hid.entries.value.count { it.identity.id == entry.identity.id } == 1
         }
         usbButtonStatus.value = usbButtonStatus.value.filterKeys { id -> desired.any { it.identity.id == id } }
@@ -1498,7 +1598,6 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     ) {
         val q36 = q36Sessions[entry]?.takeIf { it.ownsInput }
         val device = entry.identity
-        if (q36 == null && device.joyConLayout() == null) return
         stopMotionDial(entry)
         if (q36 == null) endGyro(entry.runtimeId, confirmWheel = false)
         val gyro = (store.config.value.hidSettings[device.id] ?: defaultHid).gyro
@@ -1545,6 +1644,85 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                 }
             })
         if (hold.active) hold.reader = reader else reader.close()
+    }
+
+    private fun startGyroMouseDrag(
+        entry: HidDevices.Entry,
+        input: RuleRouter.Input,
+        action: OutputAction.GyroMouseDrag,
+        target: WindowTarget,
+        diagnosticId: Long?,
+        feedback: JoyConPulse?,
+        feedbackLabel: String?,
+    ) {
+        stopGyroMouseDrag(entry.runtimeId)
+        if (!gyroMouseDrag.start(input, action, target.toMouseDragWindow(), mouseDragCapabilityReady())) return
+        val settings = (store.config.value.hidSettings[entry.identity.id] ?: defaultHid).gyro
+        val motion = GyroMotion(settings.deadZoneRadiansPerSecond, settings.sensitivity)
+        val hold = GyroMouseHold(input, motion, target)
+        gyroMouseHolds[entry.runtimeId] = hold
+        updateDiagnostic(diagnosticId, "倾斜手柄移动鼠标")
+        showActionFeedback(target.packageName, "体感鼠标", feedbackLabel)
+        feedback?.start()
+        hold.dispatcher = LatestMotionFrameDispatcher(scope) { frame ->
+            if (gyroMouseHolds[entry.runtimeId] !== hold) return@LatestMotionFrameDispatcher
+            gyroMouseDrag.onFrame(
+                input,
+                motion,
+                frame,
+                focus.value?.toMouseDragWindow(),
+            ) { x, y ->
+                if (frame.source == MotionInputSource.SENSOR) rotateGyroPadVector(entry.identity, x, y)
+                else rotateMotionVector(entry.identity, x, y)
+            }
+        }
+        val reader = readGyro(
+            entry,
+            { message -> gyroStatus.value += entry.identity.id to message },
+            onSample = { x, y, z, timestamp, timestampClock ->
+                if (gyroMouseHolds[entry.runtimeId] !== hold) return@readGyro
+                if (!hasFocus(target)) {
+                    stopGyroMouseDrag(entry.runtimeId)
+                    return@readGyro
+                }
+                hold.dispatcher?.offer(
+                    MotionInputFrame(x, y, z, timestamp, MotionInputSource.SENSOR, timestampClock),
+                )
+            },
+            onAcceleration = { x, y, z, timestamp ->
+                if (gyroMouseHolds[entry.runtimeId] === hold) motion.acceleration(x, y, z, timestamp)
+            },
+            onFailure = { message ->
+                if (gyroMouseHolds[entry.runtimeId] === hold) {
+                    stopGyroMouseDrag(entry.runtimeId)
+                    gyroFailure(entry.identity, message)
+                }
+            },
+            stickFallback = entry.identity.isQ36ProKMode() || entry.identity.isQ36ProXMode(),
+            onStickSample = { x, y, _ ->
+                if (gyroMouseHolds[entry.runtimeId] !== hold) return@readGyro
+                hold.dispatcher?.offer(
+                    MotionInputFrame(x, y, 0f, System.nanoTime(), MotionInputSource.STICK),
+                )
+            },
+        )
+        if (gyroMouseHolds[entry.runtimeId] === hold) {
+            gyroMouseReaders[entry.runtimeId] = reader
+        } else {
+            reader.close()
+        }
+    }
+
+    private fun stopGyroMouseDrag(deviceId: Int, cancelled: Boolean = true) {
+        val hold = gyroMouseHolds.remove(deviceId) ?: return
+        hold.dispatcher?.close()
+        hold.dispatcher = null
+        gyroMouseReaders.remove(deviceId)?.close()
+        gyroMouseDrag.onButtonUp(hold.input, cancelled)
+    }
+
+    private fun stopGyroMouseDragHolds() {
+        gyroMouseHolds.keys.toList().forEach(::stopGyroMouseDrag)
     }
 
     private fun stepMotionDial(entry: HidDevices.Entry, hold: MotionDialHold) {
@@ -1612,8 +1790,11 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val settings = store.config.value.hidSettings[entry.identity.id] ?: defaultHid
         val keyCode = hardwareKeyCode(event.keyCode, event.scanCode, device.sources)
         val signal = InputControl.Key(keyCode, event.scanCode)
-        if (inspectingHid && hid.permitted(entry) && !(entry.identity.isMicro && entry in microReaders)) {
-            publishHidSignal(connection, entry.identity.id, InputControl.Key(event.keyCode, event.scanCode),
+        val press = HidPress(connection, if (event.scanCode > 0) event.scanCode else -keyCode)
+        if (inspectingHid && hid.permitted(entry) && !(entry.identity.isMicro && entry in microReaders) &&
+            (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
+        ) {
+            publishHidSignal(connection, entry.identity.id, signal,
                 event.action == KeyEvent.ACTION_DOWN, repeat = event.repeatCount > 0)
         }
         if (!q36Vendor && q36Sessions[entry]?.ownsInput == true) return true
@@ -1634,7 +1815,6 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                 event.action == KeyEvent.ACTION_DOWN, event.repeatCount > 0, event.isCanceled, event.downTime)
         ) return true
         if (entry.identity.isMicro) microConsumed(entry, event, connection)?.let { return it }
-        val press = HidPress(connection, if (event.scanCode > 0) event.scanCode else -keyCode)
         val gyroHold = gyroHolds[device.id]
         if (gyroHold != null && gyroHold.selectionButtonCode != 0 &&
             (entry.identity.resolveHidKey(settings, signal)?.keyCode ?: keyCode) == gyroHold.selectionButtonCode
@@ -1662,6 +1842,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         } ?: return false
         val input = RuleRouter.Input(connection, control)
         if (event.action == KeyEvent.ACTION_UP) releaseMenuOpeningKey(entry, input, event.isCanceled)
+        if (gyroMouseHolds[entry.runtimeId]?.input == input) stopGyroMouseDrag(entry.runtimeId, event.isCanceled)
         if (press in gyroPresses) {
             if (event.action == KeyEvent.ACTION_UP) {
                 gyroPresses.remove(press)
@@ -1706,13 +1887,18 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         // device identity.
         val q36StickMotion = entry.identity.isQ36ProKMode()
         val mappedStickMotion = q36StickMotion || entry.identity.isQ36ProXMode()
-        if (keyCode == 0 || entry.runtimeId in gyroHolds || learnRequest != null
+        if (keyCode == 0 || entry.runtimeId in gyroHolds || entry.runtimeId in gyroMouseHolds || learnRequest != null
         ) return false
         synchronizeConfig()
         onFocusEvent()
         val target = focus.value ?: return false
         if (inputBlockReason(entry) != null) return false
         val rules = router.preview(entry.identity, input.control, target.packageName, input.connection)
+        // Let the mapped hold action own this press, even when the same key is
+        // also configured as the device-wide gyro wheel button. Otherwise the
+        // legacy gyro path consumes the press before handleDown can start the
+        // mapped mouse drag.
+        if (rules.any { it.action is OutputAction.GyroMouseDrag }) return false
         val boundGyro = rules.firstNotNullOfOrNull { rule ->
             rule.actions.filterIsInstance<OutputAction.OpenMenu>().firstOrNull { it.gyroWheel }
                 ?.let { rule to it }
@@ -1733,7 +1919,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             val actions = rules.asSequence().flatMap { it.actions.asSequence() }
             // A scoped dial takes precedence over an older device-wide wheel binding.
             if (actions.any { action ->
-                    action is OutputAction.Q36MotionDial || q36StickMotion && action is OutputAction.OpenMenu &&
+                    action is OutputAction.Q36MotionDial || action is OutputAction.GyroMouseDrag ||
+                        q36StickMotion && action is OutputAction.OpenMenu &&
                         !action.gyroWheel &&
                         config.activeProfile.menus.any { it.id == action.menuId && it.enabled && it.wheel }
                 }) return false
@@ -2075,6 +2262,25 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             receivedAt.takeIf { control.rotary })
     }
 
+    private fun handleJoyCon2Input(device: DeviceIdentity, signal: InputControl.Key, down: Boolean) {
+        val entry = hid.entries.value.singleOrNull { it.identity.id == device.id && it.identity.isJoyCon2Ble } ?: return
+        if (!hid.permitted(entry) || store.config.value.paused) return
+        val settings = store.config.value.hidSettings[device.id] ?: defaultHid
+        val control: InputControl.Key = device.resolveHidKey(settings, signal)
+            ?: device.resolveHidKey(defaultHid, signal).takeIf { learnRequest?.raw == true }
+            ?: return
+        val connection = HidDevices.connection(entry.runtimeId)
+        if (inspectingHid) publishHidSignal(connection, device.id, signal, down)
+        handleProtocolInput(
+            device,
+            RuleRouter.Input(connection, control),
+            down,
+            rotaryAt = null,
+            hidEntry = entry,
+            rawSignal = signal,
+        )
+    }
+
     private fun handleProtocolInput(
         device: DeviceIdentity,
         input: RuleRouter.Input,
@@ -2090,7 +2296,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                 // A BLE reconnect or a lost release edge can leave this guard armed.
                 // A recording request must still be able to capture the next physical press.
                 val canRecapture = learnRequest?.let { request ->
-                    !request.result.isCompleted &&
+                    request.chord == null && !request.result.isCompleted &&
                         (request.filter == null || request.filter == device.id || request.filter in device.ruleAliases())
                 } == true
                 if (!canRecapture) return
@@ -2132,15 +2338,32 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val knownDevice = profile.devices.any { it.id == device.id || it.id in aliases }
         if (knownDevice && !repeat) onFocusEvent()
         val request = learnRequest?.takeIf {
-            !it.result.isCompleted && (!it.raw || rawSignal != null) && (it.filter == null || it.filter == device.id || it.filter in aliases)
+            !it.result.isCompleted && (!it.raw || rawSignal != null) &&
+                (it.filter == null || it.filter == device.id || it.filter in aliases) &&
+                (it.chord?.accepts(device, input.control) != false)
         }
         val capture = request != null && !repeat
         // Learning records physical input even when it is too old to execute an action.
         if (!capture && rotaryAt != null && RotaryQueue.expired(rotaryAt, SystemClock.uptimeMillis())) return false
         val physical = focus.value
         val blocked = inputBlockReason(hidEntry)
-        val routing = pockRef.routing
         val key = input.normalized()
+        if (!capture && !repeat && blocked == null && physical != null && physical.overlaySession == 0) {
+            val control = input.control as? InputControl.TourBox
+            if (control?.rotary == true) {
+                val heldModifiers = protocolPresses.keys.asSequence()
+                    .filter { it.connection == input.connection }
+                    .mapNotNull { it.control as? InputControl.TourBox }
+                    .filterNot { it.rotary }
+                    .toSet()
+                if (mouseDrag.handleWheelDetent(
+                        input, control, physical.toMouseDragWindow(), profile.tourBoxMouseDrags,
+                        heldModifiers, mouseDragCapabilityReady(),
+                    )
+                ) return true
+            }
+        }
+        val routing = pockRef.routing
         if (repeat && routing.isTakeover(key)) return true
         val linked = routing.settings.enabled && !capture && blocked == null && physical != null &&
             (device.id in overlayDevices || aliases.any { it in overlayDevices })
@@ -2156,13 +2379,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val decision = router.down(
             key, stamp, repeat, device.id, scopePackage, blocked, capture, aliases,
             consumeUnavailable = session != 0,
-        ) { rule ->
-            if (rule.action is OutputAction.Q36MotionDial && device.joyConLayout() == null &&
-                hidEntry?.let(q36Sessions::get)?.ownsInput != true
-            ) {
-                "体感旋钮需要接管 Q36 Pro K 档"
-            } else unavailable(rule.action, target) ?: rule.extraActions.firstNotNullOfOrNull { unavailable(it, target) }
-        }
+        ) { rule -> unavailable(rule.action, target) ?: rule.extraActions.firstNotNullOfOrNull { unavailable(it, target) } }
         decision.replaced?.let {
             stopReleasedMotionDials(listOf(it))
             activeGestures.remove(it)?.holdJob?.cancel()
@@ -2177,9 +2394,13 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             recordInputUsage(device, input.control, kind, physical?.packageName, decision.match.rule != null)
         }
         if (request != null && capture) {
-            if (!request.probe) hidEntry?.let(hid::confirm)
-            val learned = if (request.raw && rawSignal != null) rawSignal else input.control
-            request.result.complete(UiLearnedInput(device, learned))
+            val control = if (request.raw && rawSignal != null) rawSignal else input.control
+            val learned = UiLearnedInput(device, control)
+            val result = if (request.chord == null) learned else request.chord.down(input, stamp, learned)
+            if (result != null) {
+                if (!request.probe) hidEntry?.let(hid::confirm)
+                request.result.complete(result)
+            }
         }
         val match = decision.match
         // Keep the last external result available while inspecting controls in the workbench.
@@ -2195,7 +2416,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             id
         } else null
         if (match.consumed && match.rule != null && target != null) {
-            if (match.rule.action is OutputAction.Q36MotionDial ||
+            if (match.rule.action is OutputAction.Q36MotionDial || match.rule.action is OutputAction.GyroMouseDrag ||
                 match.gestureRules.keys.any { it != TriggerGesture.PRESS } ||
                 match.rule.sendMode == SendMode.RELEASE || match.rule.sendMode == SendMode.AB) {
                 beginGesture(key, stamp, match, target, device, diagnosticId)
@@ -2240,6 +2461,11 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     private fun handleUp(input: RuleRouter.Input, stamp: Long, cancelled: Boolean): Boolean {
+        learnRequest?.chord?.up(input, stamp)
+        (input.control as? InputControl.TourBox)?.let { mouseDrag.onModifierUp(input, it, cancelled) }
+        gyroMouseHolds.entries.firstOrNull { it.value.input == input }?.key?.let {
+            stopGyroMouseDrag(it, cancelled)
+        }
         val key = input.normalized()
         if (pockRef.routing.isTakeover(key)) {
             pockRef.routing.up(key, stamp)
@@ -2427,7 +2653,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             is OutputAction.OpenMenu -> if (store.config.value.activeProfile.menus.none {
                 it.id == action.menuId && it.enabled
             }) "菜单已停用或不存在" else null
-            is OutputAction.KeyStroke, is OutputAction.Macro, is OutputAction.Q36MotionDial -> when {
+            is OutputAction.KeyStroke, is OutputAction.Macro, is OutputAction.Q36MotionDial,
+            is OutputAction.GyroMouseDrag -> when {
                 bridge.lease() == null -> bridge.state.value.label
                 Build.VERSION.SDK_INT >= 34 && target?.uid == null -> "无法确认目标应用身份"
                 else -> null
@@ -2480,6 +2707,14 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         telemetry: ActionTelemetry? = null,
         feedback: JoyConPulse? = joyConPulse(input),
     ): Execution? {
+        if (action is OutputAction.GyroMouseDrag) {
+            if (initiallyReleased || !router.isPressed(input)) return null
+            val entry = hid.entries.value.singleOrNull {
+                HidDevices.connection(it.runtimeId) == input.connection
+            } ?: return null
+            startGyroMouseDrag(entry, input, action, target, diagnosticId, feedback, telemetry?.rule?.feedbackLabel)
+            return null
+        }
         if (action is OutputAction.Q36MotionDial) {
             if (initiallyReleased || !router.isPressed(input)) return null
             val entry = hid.entries.value.singleOrNull {
@@ -2572,6 +2807,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             OutputAction.Passthrough -> "原键透传"
             is OutputAction.PendingTouch -> "请重新录制触屏动作"
             is OutputAction.Q36MotionDial -> "请按住已绑定的按钮或保持摇杆方向"
+            is OutputAction.GyroMouseDrag -> "请按住已绑定的按钮并倾斜手柄"
             is OutputAction.System -> {
                 val availableActions = endpoint.systemActions.mapTo(mutableSetOf()) { it.id }
                 val result = executeSystemAction(action.action, Build.VERSION.SDK_INT, availableActions) { actionId ->
@@ -2796,6 +3032,29 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (result != TouchReplayer.Result.Completed) error(result.label())
     }
 
+    suspend fun pickMouseDragAnchor(packageName: String, layout: TouchLayout): MouseDragAnchor? {
+        val endpoint = requireTarget(packageName, layout)
+        stopActions()
+        val result = suspendCancellableCoroutine<MouseDragOriginPicker.Result> { continuation ->
+            endpoint.originPicker.start(packageName, layout) {
+                if (continuation.isActive) continuation.resume(it)
+            }
+            refreshPlanBar()
+            continuation.invokeOnCancellation { scope.launch { endpoint.originPicker.cancel() } }
+        }
+        return when (result) {
+            is MouseDragOriginPicker.Result.Picked -> result.anchor
+            MouseDragOriginPicker.Result.Cancelled -> null
+            is MouseDragOriginPicker.Result.Failed -> error(when (result.reason) {
+                MouseDragOriginPicker.Failure.BUSY -> "请等待当前手势结束"
+                MouseDragOriginPicker.Failure.ACCESSIBILITY_UNAVAILABLE -> "无障碍服务不可用"
+                MouseDragOriginPicker.Failure.WRONG_TARGET -> "请将目标应用切到前台"
+                MouseDragOriginPicker.Failure.TARGET_CHANGED -> "窗口焦点或布局已变化，请重新拾取"
+                MouseDragOriginPicker.Failure.OVERLAY_UNAVAILABLE -> "无法在当前窗口显示起点拾取层"
+            })
+        }.also { refreshPlanBar() }
+    }
+
     private suspend fun requireTarget(packageName: String, layout: TouchLayout): MapperAccessibilityService {
         val endpoint = checkNotNull(service) { "无障碍服务未连接" }
         return withTimeoutOrNull(45_000) {
@@ -2814,24 +3073,31 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         } ?: error("尚未检测到目标应用处于所选布局")
     }
 
-    suspend fun learn(deviceId: String?, probe: Boolean = false, raw: Boolean = false): UiLearnedInput {
+    suspend fun learn(deviceId: String?, probe: Boolean = false, raw: Boolean = false): UiLearnedInput =
+        awaitLearn(LearnRequest(deviceId, probe, raw))
+
+    suspend fun learnHidChord(deviceId: String?, onPrefix: (UiLearnedInput?) -> Unit): UiLearnedInput =
+        awaitLearn(LearnRequest(deviceId, chord = HidChordCapture(onPrefix)))
+
+    private suspend fun awaitLearn(request: LearnRequest): UiLearnedInput {
         cancelLearn()
-        resetTourBoxInputStateForLearning(deviceId)
-        val request = LearnRequest(deviceId, probe, raw, CompletableDeferred())
+        val singleInput = request.chord == null
+        if (singleInput) resetTourBoxInputStateForLearning(request.filter)
         learnRequest = request
-        tourBox.startLearning(deviceId)
+        if (singleInput) tourBox.startLearning(request.filter)
         refreshWheels()
         return try {
             val learned = withTimeoutOrNull(20_000) { request.result.await() }
             if (learned == null) {
+                if (!singleInput) error("20 秒内未录入组合键。请按住同一设备上的一个按键，再按第二个按键。")
                 tourBox.finishLearning("等待 20 秒超时")
                 error("20 秒内未收到实体输入。检查连接及无障碍授权后重试。")
             }
-            tourBox.finishLearning("已录入 ${controlLabel(learned.control)}")
+            if (singleInput) tourBox.finishLearning("已录入 ${controlLabel(learned.control)}")
             learned
         } finally {
             if (learnRequest === request) {
-                tourBox.finishLearning("录入已取消")
+                if (singleInput) tourBox.finishLearning("录入已取消")
                 learnRequest = null
                 refreshWheels()
             }
@@ -2845,7 +3111,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     fun cancelLearn() {
-        if (learnRequest != null) tourBox.finishLearning("录入已取消")
+        if (learnRequest?.let { it.chord == null } == true) tourBox.finishLearning("录入已取消")
         learnRequest?.result?.cancel()
         learnRequest = null
         refreshWheels()
@@ -2902,6 +3168,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     private fun stopActions() {
+        mouseDrag.cancelAll()
+        gyroMouseDrag.cancelAll()
+        stopGyroMouseDragHolds()
         stopGyroHolds()
         motionDials.keys.toList().forEach(::stopMotionDial)
         pockRef.routing.reset()
@@ -2925,6 +3194,11 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     private fun loseConnection(connection: String) {
+        learnRequest?.chord?.disconnect(connection)
+        mouseDrag.onConnectionLost(connection)
+        gyroMouseDrag.onConnectionLost(connection)
+        gyroMouseHolds.filterValues { it.input.connection == connection }.keys.toList()
+            .forEach(::stopGyroMouseDrag)
         (stickPresses.keys + foregroundSticks.keys).filter { HidDevices.connection(it.runtimeId) == connection }
             .forEach(::cancelStick)
         motionDials.filterValues { it.control.connection == connection }.keys.forEach(::stopMotionDial)

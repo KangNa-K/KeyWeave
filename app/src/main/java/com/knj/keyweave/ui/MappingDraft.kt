@@ -14,6 +14,8 @@ import com.knj.keyweave.model.InputUsageAggregate
 import com.knj.keyweave.model.KeyMode
 import com.knj.keyweave.model.MacroStep
 import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.model.MouseDragAnchor
+import com.knj.keyweave.model.MouseDragTarget
 import com.knj.keyweave.model.OutputAction
 import com.knj.keyweave.model.Profile
 import com.knj.keyweave.model.Q36MotionAxis
@@ -29,6 +31,7 @@ import com.knj.keyweave.model.TriggerGesture
 import com.knj.keyweave.model.hidSlot
 import com.knj.keyweave.model.isGyroButtonKeyCode
 import com.knj.keyweave.model.supportsQ36MotionDial
+import com.knj.keyweave.model.supportsGyroMouseDrag
 import com.knj.keyweave.runtime.gamepadScanCode
 import com.knj.keyweave.runtime.ruleAliases
 import com.knj.keyweave.tourbox.TourBoxControl
@@ -47,7 +50,7 @@ internal const val MAX_STEP_WAIT = 5_000L
 @Serializable
 internal enum class ActionKind(val label: String) {
     KEYS("按键"), MACRO("键盘宏"), SYSTEM("系统动作"), TOUCH("触屏录制"),
-    Q36_MOTION_DIAL("体感旋钮"), WHEEL("环形工具轮"), GYRO_WHEEL("体感工具轮"),
+    Q36_MOTION_DIAL("体感旋钮"), GYRO_MOUSE_DRAG("体感鼠标"), WHEEL("环形工具轮"), GYRO_WHEEL("体感工具轮"),
     MENU("自定义菜单"), PASS("原键透传")
 }
 
@@ -94,6 +97,11 @@ internal data class DraftOutput(
     val leftKeys: List<Int> = emptyList(),
     val rightKeys: List<Int> = emptyList(),
     val axis: Q36MotionAxis = Q36MotionAxis.HORIZONTAL,
+    val target: MouseDragTarget = MouseDragTarget.SLIDER_HORIZONTAL,
+    val mouseDragReverse: Boolean = false,
+    val mouseDragSpeed: Int = 260,
+    val anchors: List<MouseDragAnchor> = emptyList(),
+    val anchorPackage: String? = null,
 )
 
 @Serializable
@@ -129,6 +137,11 @@ internal data class MappingDraft(
     val leftKeys: List<Int> = emptyList(),
     val rightKeys: List<Int> = emptyList(),
     val axis: Q36MotionAxis = Q36MotionAxis.HORIZONTAL,
+    val target: MouseDragTarget = MouseDragTarget.SLIDER_HORIZONTAL,
+    val mouseDragReverse: Boolean = false,
+    val mouseDragSpeed: Int = 260,
+    val anchors: List<MouseDragAnchor> = emptyList(),
+    val anchorPackage: String? = null,
 ) {
     val tapOnly get() = rotary || sendMode == SendMode.AB || sendMode == SendMode.RELEASE
     val canPass get() = sendMode == SendMode.STANDARD && gesture == TriggerGesture.PRESS
@@ -144,6 +157,8 @@ internal data class MappingDraft(
         macro = macro, system = system, variants = variants, menuId = menuId, source = source,
         leftKeys = leftKeys, rightKeys = rightKeys, axis = axis,
         wheelSelectionButtonCode = wheelSelectionButtonCode,
+        target = target, mouseDragReverse = mouseDragReverse, mouseDragSpeed = mouseDragSpeed,
+        anchors = anchors, anchorPackage = anchorPackage,
     )
 
     private fun load(output: DraftOutput) = copy(
@@ -152,6 +167,8 @@ internal data class MappingDraft(
         variants = output.variants, menuId = output.menuId, source = output.source,
         wheelSelectionButtonCode = output.wheelSelectionButtonCode,
         leftKeys = output.leftKeys, rightKeys = output.rightKeys, axis = output.axis,
+        target = output.target, mouseDragReverse = output.mouseDragReverse, mouseDragSpeed = output.mouseDragSpeed,
+        anchors = output.anchors, anchorPackage = output.anchorPackage,
     )
 
     fun selectOutput(index: Int, items: List<DraftOutput> = outputs): MappingDraft {
@@ -186,14 +203,15 @@ internal data class MappingDraft(
 
     fun supportsGesture(value: TriggerGesture): Boolean = when {
         sendMode == SendMode.AB || kind == ActionKind.PASS || kind == ActionKind.Q36_MOTION_DIAL ||
-            kind == ActionKind.GYRO_WHEEL ->
+            kind == ActionKind.GYRO_MOUSE_DRAG || kind == ActionKind.GYRO_WHEEL ->
             value == TriggerGesture.PRESS
         rotary || sendMode == SendMode.RELEASE -> value != TriggerGesture.LONG_PRESS
         else -> true
     }
 
     fun supportsMode(mode: SendMode): Boolean = when {
-        kind == ActionKind.Q36_MOTION_DIAL || kind == ActionKind.GYRO_WHEEL -> mode == SendMode.STANDARD
+        kind == ActionKind.Q36_MOTION_DIAL || kind == ActionKind.GYRO_MOUSE_DRAG ||
+            kind == ActionKind.GYRO_WHEEL -> mode == SendMode.STANDARD
         mode == SendMode.AB -> !rotary && gesture == TriggerGesture.PRESS && prefix == null && tourBoxPrefix == null
         mode == SendMode.RELEASE -> gesture != TriggerGesture.LONG_PRESS
         else -> true
@@ -286,7 +304,7 @@ internal data class MappingDraft(
         val items = activeOutputs
         if (items.any { it.kind == ActionKind.Q36_MOTION_DIAL }) {
             val device = learnedDevice ?: config?.profiles?.find { it.id == profileId }?.devices?.find { it.id == deviceId }
-            if (!canUseQ36MotionDial(device)) return "体感旋钮支持 Joy-Con 和 Q36 Pro K 档，请使用按下触发和标准发送。"
+            if (!canUseQ36MotionDial(device)) return "体感旋钮需要外接 HID 设备，并使用实体按键、按下触发和标准发送。"
         }
         if (items.any { it.kind == ActionKind.GYRO_WHEEL }) {
             if (items.count { it.kind == ActionKind.GYRO_WHEEL } != 1) {
@@ -299,6 +317,17 @@ internal data class MappingDraft(
                 prefix != null || tourBoxPrefix != null || gesture != TriggerGesture.PRESS ||
                 sendMode != SendMode.STANDARD
             ) return "体感工具轮需要已校准的单个实体按键，并使用标准按下触发。"
+        }
+        if (items.any { it.kind == ActionKind.GYRO_MOUSE_DRAG }) {
+            if (items.count { it.kind == ActionKind.GYRO_MOUSE_DRAG } != 1) {
+                return "每个映射只能绑定一个体感鼠标动作。"
+            }
+            val device = learnedDevice?.takeIf { it.id == deviceId } ?:
+                config?.profiles?.find { it.id == profileId }?.devices?.find { it.id == deviceId }
+            val trigger = trigger
+            if (device == null || trigger == null || !device.supportsGyroMouseDrag(trigger, sendMode)) {
+                return "体感鼠标需要外接 HID 设备，并使用实体按键、按下触发和标准发送。"
+            }
         }
         if (!supportsMode(sendMode)) return if (sendMode == SendMode.AB) "AB 模式仅支持单个非旋转实体键按下。" else "抬起发送不支持长按。"
         if (sendMode != SendMode.STANDARD && paired != null) return "双向动作仅支持标准模式。"
@@ -345,6 +374,10 @@ internal data class MappingDraft(
                 rightKeys.isEmpty() -> "请设置${axis.positiveTiltLabel}的快捷键。"
                 !ConfigValidation.validKeyboardKeys(leftKeys) -> "${axis.negativeTiltLabel}的快捷键包含无效或重复键码。"
                 !ConfigValidation.validKeyboardKeys(rightKeys) -> "${axis.positiveTiltLabel}的快捷键包含无效或重复键码。"
+                else -> null
+            }
+            ActionKind.GYRO_MOUSE_DRAG -> when {
+                mouseDragSpeed !in 80..600 -> "体感鼠标速度须在 80–600 px/弧度之间。"
                 else -> null
             }
             ActionKind.MACRO -> when {
@@ -418,6 +451,12 @@ internal data class MappingDraft(
         )
         ActionKind.KEYS -> keyStroke()
         ActionKind.Q36_MOTION_DIAL -> OutputAction.Q36MotionDial(leftKeys, rightKeys, axis)
+        ActionKind.GYRO_MOUSE_DRAG -> OutputAction.GyroMouseDrag(
+            target = target,
+            reverseDirection = mouseDragReverse,
+            speed = mouseDragSpeed,
+            anchors = anchors,
+        )
         ActionKind.MACRO -> OutputAction.Macro(macro.map { step ->
             when (step) {
                 is DraftStep.Keys -> MacroStep.Keys(step.keys, source = step.source)
@@ -490,6 +529,15 @@ internal data class MappingDraft(
                 is OutputAction.Q36MotionDial -> draft.copy(
                     kind = ActionKind.Q36_MOTION_DIAL, leftKeys = action.leftKeys, rightKeys = action.rightKeys,
                     axis = action.axis, paired = null,
+                )
+                is OutputAction.GyroMouseDrag -> draft.copy(
+                    kind = ActionKind.GYRO_MOUSE_DRAG,
+                    target = action.target,
+                    mouseDragReverse = action.reverseDirection,
+                    mouseDragSpeed = action.speed,
+                    anchors = action.anchors,
+                    anchorPackage = action.anchors.firstOrNull()?.packageName,
+                    paired = null,
                 )
                 is OutputAction.Macro -> draft.copy(kind = ActionKind.MACRO, macro = action.steps.map { step ->
                     when (step) {
@@ -731,6 +779,7 @@ internal fun OutputAction.label(menus: List<ActionMenu> = emptyList()): String =
         if (mode == KeyMode.TAP || mode == KeyMode.KEYBOARD) "" else " · ${mode.label()}"
     is OutputAction.Q36MotionDial ->
         "体感旋钮 · ${axis.selectorLabel} · ${axis.negativeTiltLabel} ${leftKeys.shortcutLabel()} · ${axis.positiveTiltLabel} ${rightKeys.shortcutLabel()}"
+    is OutputAction.GyroMouseDrag -> "体感鼠标 · ${target.label} · ${speed} px/弧度"
     is OutputAction.Macro -> "键盘宏 · ${steps.size} 步"
     is OutputAction.System -> action.label()
     is OutputAction.Touch -> "触屏录制 · ${variants.size} 种布局"

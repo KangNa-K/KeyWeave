@@ -274,8 +274,17 @@ internal fun PadBindingDiagram(
         diagram is DeviceDiagram.JoyCon && rotation.vertical ->
             (joyConLeftVertical.first + joyConRightVertical.first) to (joyConLeftVertical.second + joyConRightVertical.second)
         diagram is DeviceDiagram.JoyCon -> joyConLeft to joyConRight
-        diagram == DeviceDiagram.Q37Pro && rotation.vertical -> q37VerticalLeft to q37VerticalRight
-        diagram == DeviceDiagram.Q37Pro -> q37Left to q37Right
+        diagram == DeviceDiagram.Q37ProStickTop && rotation.vertical ->
+            q37VerticalLeft.sortedBy { callout ->
+                rotation.rotate(diagram.keysBySlot.getValue(callout.slot).center + callout.offset - diagram.viewport().center).y
+            } to q37VerticalRight.sortedBy { callout ->
+                rotation.rotate(diagram.keysBySlot.getValue(callout.slot).center + callout.offset - diagram.viewport().center).y
+            }
+        diagram == DeviceDiagram.Q37ProStickTop ->
+            q37Left.sortedBy { diagram.keysBySlot.getValue(it.slot).center.y + it.offset.y } to
+                q37Right.sortedBy { diagram.keysBySlot.getValue(it.slot).center.y + it.offset.y }
+        diagram.q37ProLayout != null && rotation.vertical -> q37VerticalLeft to q37VerticalRight
+        diagram.q37ProLayout != null -> q37Left to q37Right
         rotation.vertical && micro -> microVerticalLeft to microVerticalRight
         rotation.vertical -> q36VerticalLeft to q36VerticalRight
         micro -> microLeft to microRight

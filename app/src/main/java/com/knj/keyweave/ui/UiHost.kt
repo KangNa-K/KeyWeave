@@ -13,6 +13,7 @@ import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.CustomDeviceTemplate
 import com.knj.keyweave.model.Q36MotionSettings
 import com.knj.keyweave.model.JoyConRumbleSettings
+import com.knj.keyweave.model.MouseDragAnchor
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
 import com.knj.keyweave.model.UsageAggregate
@@ -26,6 +27,7 @@ sealed class DeviceDiagram(val key: String, val title: String) {
     internal class TourBox(val model: TourBoxDiagramModel) : DeviceDiagram("tourbox:$model", model.title)
     sealed class Pad(key: String, title: String) : DeviceDiagram(key, title) {
         internal abstract val keys: List<PadKey>
+        internal open val q37ProLayout: Q37ProLayout? get() = null
         // A single Joy-Con keeps its physical slot IDs when switching to the paired view.
         internal val keysBySlot by lazy { keys.associateBy { it.id } }
         internal open fun viewport(showShoulderLabels: Boolean = true) =
@@ -38,7 +40,12 @@ sealed class DeviceDiagram(val key: String, val title: String) {
         override val keys get() = q36ProKeys
     }
     data object Q37Pro : Pad("q37Pro", "ShanWan Q37 Pro") {
-        override val keys get() = q37ProKeys
+        override val q37ProLayout get() = Q37ProLayout.STANDARD
+        override val keys get() = q37ProKeysFor(q37ProLayout)
+    }
+    data object Q37ProStickTop : Pad("q37ProStickTop", "ShanWan Q37 Pro（左摇杆上置）") {
+        override val q37ProLayout get() = Q37ProLayout.LEFT_STICK_TOP
+        override val keys get() = q37ProKeysFor(q37ProLayout)
     }
     data object W911 : Pad("w911", "W911") {
         override val keys get() = w911Keys
@@ -86,6 +93,7 @@ internal fun MappingConfig.padDiagram(device: DeviceIdentity): DeviceDiagram.Pad
 private fun HidDiagram.asPadDiagram(): DeviceDiagram.Pad = when (this) {
     HidDiagram.Q36_PRO -> DeviceDiagram.Q36Pro
     HidDiagram.Q37_PRO -> DeviceDiagram.Q37Pro
+    HidDiagram.Q37_PRO_STICK_TOP -> DeviceDiagram.Q37ProStickTop
     HidDiagram.JOY_CON_LEFT -> DeviceDiagram.JoyCon.Left
     HidDiagram.JOY_CON_RIGHT -> DeviceDiagram.JoyCon.Right
     HidDiagram.JOY_CON_PAIR -> DeviceDiagram.JoyCon.Pair
@@ -106,6 +114,8 @@ interface UiHost {
 
     /** Return the next physical press or dial direction. Cancel listening if the caller cancels. */
     suspend fun learnInput(deviceId: String? = null): UiLearnedInput
+    /** Wait for two overlapping key presses from one HID connection. */
+    suspend fun learnHidChord(deviceId: String?, onPrefix: (UiLearnedInput?) -> Unit): UiLearnedInput
     suspend fun learnSignal(deviceId: String): InputControl.Key
     fun reconnectUsb(deviceId: String)
     fun observeHid(device: DeviceIdentity, source: String, update: (String) -> Unit): java.io.Closeable
@@ -127,7 +137,7 @@ interface UiHost {
     /** Launch recording in the target app and return its saved layout. Null means cancelled. */
     suspend fun recordTouch(packageName: String, layout: TouchLayout): TouchVariant?
     suspend fun testTouch(variant: TouchVariant)
-
+    suspend fun pickMouseDragAnchor(packageName: String, layout: TouchLayout): MouseDragAnchor?
     suspend fun pickImport(): UiImportPreview?
     suspend fun applyImport(preview: UiImportPreview, asGlobal: Boolean)
     suspend fun exportConfig()
@@ -212,7 +222,11 @@ data class UiDevice(
     val needsConfirmation: Boolean = false,
 )
 
-data class UiLearnedInput(val device: DeviceIdentity, val control: InputControl)
+data class UiLearnedInput(
+    val device: DeviceIdentity,
+    val control: InputControl,
+    val prefix: InputControl.Key? = null,
+)
 data class UiApp(val packageName: String, val label: String)
 
 data class UiDiagnostic(
@@ -232,5 +246,7 @@ data class UiImportPreview(
     val notices: List<String> = emptyList(),
 )
 
-enum class UiDeviceAction { CONNECT_USB, CONNECT_BLE, CONFIRM_USB, CONFIRM_BLE, CANCEL_CONNECTION, DISCONNECT }
+enum class UiDeviceAction {
+    CONNECT_USB, CONNECT_BLE, CONNECT_JOYCON2, CONFIRM_USB, CONFIRM_BLE, CANCEL_CONNECTION, DISCONNECT,
+}
 enum class UiAccess { ACCESSIBILITY, SHIZUKU, BATTERY }

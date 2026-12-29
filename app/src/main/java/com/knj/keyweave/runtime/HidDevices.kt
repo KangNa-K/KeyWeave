@@ -15,6 +15,7 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
     private val manager = context.getSystemService(InputManager::class.java)
     private val mutableEntries = MutableStateFlow<List<Entry>>(emptyList())
     val entries = mutableEntries.asStateFlow()
+    private var externalEntries: List<Entry> = emptyList()
     private val confirmations = MutableStateFlow<Map<String, Int>>(emptyMap())
     val confirmedDevices = confirmations.asStateFlow()
     private val listener = object : InputManager.InputDeviceListener {
@@ -30,6 +31,17 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
 
     fun connectedFor(device: InputDevice): Entry? = entries.value.firstOrNull { it.runtimeId == device.id }
         ?: asEntry(device)
+
+    fun setExternalEntries(next: List<Entry>) {
+        externalEntries = next.distinctBy { it.identity.id }
+        refresh()
+    }
+
+    fun setExternalDevices(devices: List<DeviceIdentity>) {
+        setExternalEntries(devices.map { identity ->
+            Entry(externalRuntimeId(identity.id), identity)
+        })
+    }
 
     fun confirm(entry: Entry) {
         if (needsConfirmation(entry.identity.id)) {
@@ -47,7 +59,11 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
     private fun isAmbiguous(id: String): Boolean = entries.value.count { it.identity.id == id } > 1
 
     private fun refresh() {
-        val current = manager.inputDeviceIds.asSequence().mapNotNull { id -> manager.getInputDevice(id)?.let(::asEntry) }.toList()
+        val physical = manager.inputDeviceIds.asSequence()
+            .mapNotNull { id -> manager.getInputDevice(id)?.let(::asEntry) }
+            .filter { candidate -> externalEntries.none { it.identity.id == candidate.identity.id } }
+            .toList()
+        val current = physical + externalEntries
         val previous = entries.value
         mutableEntries.value = current
         confirmations.value = confirmations.value.filter { (id, runtimeId) -> current.any { it.runtimeId == runtimeId && it.identity.id == id } }
@@ -64,7 +80,14 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
         return Entry(device.id, DeviceIdentity(device.descriptor, device.name, Transport.HID, device.vendorId, device.productId))
     }
 
+    private fun externalRuntimeId(id: String): Int = externalRuntimeIds.getOrPut(id) {
+        nextExternalRuntimeId--
+    }
+
     companion object {
         fun connection(id: Int) = "hid:$id"
     }
+
+    private val externalRuntimeIds = mutableMapOf<String, Int>()
+    private var nextExternalRuntimeId = -1
 }

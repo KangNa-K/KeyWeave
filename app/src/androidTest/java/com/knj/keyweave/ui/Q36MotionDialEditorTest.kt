@@ -81,6 +81,35 @@ class Q36MotionDialEditorTest {
     }
 
     @Test
+    fun genericHidButtonOffersTheDialInTheBindingMenu() {
+        val device = DeviceIdentity("generic", "Generic Gyro Controller", Transport.HID)
+        val host = CalibrationHost(device)
+        val initial = MappingDraft(
+            "default", null, deviceId = device.id, learnedDevice = device,
+            control = InputControl.Key(KeyEvent.KEYCODE_BUTTON_A, 304),
+        )
+        val draft = mutableStateOf(initial)
+        compose.setContent {
+            KeyWeaveManagementTheme {
+                EditorPanel(
+                    modifier = Modifier.fillMaxSize(), draft = draft.value, scopeName = "全局",
+                    device = device, fallback = null, ready = true,
+                    motionCheck = { JoyConMotionCheck(host, device, keyboardReady = true) },
+                    accessibility = AccessibilityStatus.CONNECTED, keyboardReady = true,
+                    fixedTourBoxModel = null, padLabel = "A", availableGestures = emptySet(), apps = emptyList(),
+                    onChange = { draft.value = it }, onBack = {}, onAccess = {}, onLearn = {},
+                    onSelectApp = {}, onRecord = { _, _ -> }, onTestTouch = {}, onSave = {}, onDelete = null,
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription("动作类型").performClick()
+        compose.onNodeWithText("体感旋钮").assertIsDisplayed().performClick()
+        compose.onNodeWithText("倾斜方向").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(ActionKind.Q36_MOTION_DIAL, draft.value.kind) }
+    }
+
+    @Test
     fun selectingVerticalAxisUpdatesBothShortcutDirections() {
         val initialDraft = MappingDraft("default", null).copy(kind = ActionKind.Q36_MOTION_DIAL)
         val selectedDraft = mutableStateOf(initialDraft)

@@ -39,4 +39,7 @@ interface IKeyInjection {
     void stopJoyConRumble(IBinder client, IInputProbeListener listener) = 22;
     void configureJoyConSleep(IBinder client, IInputProbeListener listener, int runtimeId,
                               int idleMinutes, boolean inUse) = 23;
+    boolean beginMouseDrag(IBinder token, int targetUid, float x, float y, int button) = 24;
+    boolean moveMouseDrag(IBinder token, float x, float y) = 25;
+    boolean endMouseDrag(IBinder token, boolean cancel) = 26;
 }

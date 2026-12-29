@@ -111,7 +111,7 @@ internal fun JoyConDialogInput() {
 }
 
 @Composable
-internal fun InputRecordingDialog(prompt: String, device: DeviceIdentity?, onCancel: () -> Unit) {
+internal fun InputRecordingDialog(prompt: String, device: DeviceIdentity?, progress: String? = null, onCancel: () -> Unit) {
     KeyWeaveAlertDialog(
         onDismissRequest = onCancel,
         title = "正在录入",
@@ -123,6 +123,7 @@ internal fun InputRecordingDialog(prompt: String, device: DeviceIdentity?, onCan
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (device != null) SupportingText("${device.name} · ${device.transport.label()}")
                     Text(prompt)
+                    if (progress != null) SupportingText(progress)
                 }
             }
         },

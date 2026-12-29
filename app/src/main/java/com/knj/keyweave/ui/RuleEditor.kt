@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.KeyMode
+import com.knj.keyweave.model.MouseDragTarget
 import com.knj.keyweave.model.OutputAction
 import com.knj.keyweave.model.Q36MotionAxis
 import com.knj.keyweave.model.Rule
@@ -98,10 +99,11 @@ import com.knj.keyweave.model.SystemAction
 import com.knj.keyweave.model.SystemActionGroup
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
+import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.TriggerGesture
 import com.knj.keyweave.model.hidSlot
 import com.knj.keyweave.model.isGyroButtonKeyCode
-import com.knj.keyweave.model.joyConLayout
+import kotlin.math.roundToInt
 
 @Composable
 internal fun EditorPanel(
@@ -130,12 +132,14 @@ internal fun EditorPanel(
     onSave: () -> Unit,
     onDelete: (() -> Unit)?,
     motionCheck: @Composable () -> Unit = {},
+    onPickMouseDragOrigin: ((String, TouchLayout) -> Unit)? = null,
 ) {
     val issue = draft.issue(LocalPresetConfig.current)
     val binding = fixedTourBoxModel != null || padLabel != null
     val accessibilityReady = accessibility == AccessibilityStatus.CONNECTED
     val requiresKeyboard = draft.activeOutputs.any {
-        it.kind == ActionKind.KEYS || it.kind == ActionKind.MACRO || it.kind == ActionKind.Q36_MOTION_DIAL
+        it.kind == ActionKind.KEYS || it.kind == ActionKind.MACRO || it.kind == ActionKind.Q36_MOTION_DIAL ||
+            it.kind == ActionKind.GYRO_MOUSE_DRAG
     }
     ManagementPanel(modifier.fillMaxSize()) { corners ->
         BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
@@ -174,8 +178,9 @@ internal fun EditorPanel(
                     key(draft.id, draft.outputIndex, draft.sendMode, draft.otherOutputs.size) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (!binding) SectionTitle("执行动作")
-                            if ((draft.kind == ActionKind.Q36_MOTION_DIAL || draft.kind == ActionKind.GYRO_WHEEL) &&
-                                device?.joyConLayout() != null
+                            if ((draft.kind == ActionKind.Q36_MOTION_DIAL ||
+                                    draft.kind == ActionKind.GYRO_MOUSE_DRAG || draft.kind == ActionKind.GYRO_WHEEL) &&
+                                device?.transport == Transport.HID
                             ) motionCheck()
                             when (draft.kind) {
                                 ActionKind.MENU, ActionKind.WHEEL, ActionKind.GYRO_WHEEL -> {
@@ -211,6 +216,9 @@ internal fun EditorPanel(
                                 }
                                 ActionKind.KEYS -> KeyActionEditor(draft, ready, capture, onChange)
                                 ActionKind.Q36_MOTION_DIAL -> Q36MotionDialEditor(draft, ready, onChange)
+                                ActionKind.GYRO_MOUSE_DRAG -> GyroMouseDragEditor(
+                                    draft, apps, ready, onChange, onSelectApp, onPickMouseDragOrigin,
+                                )
                                 ActionKind.MACRO -> MacroEditor(draft, ready, onChange)
                                 ActionKind.SYSTEM -> SystemActionOptions(draft.system, ready) {
                                     onChange(draft.copy(system = it))
@@ -229,7 +237,8 @@ internal fun EditorPanel(
                         gesturesInUse.any { it != TriggerGesture.PRESS }) {
                         SupportingText("已启用多手势识别，普通动作需要等待手势判定。")
                     }
-                    if (draft.kind != ActionKind.Q36_MOTION_DIAL && draft.kind != ActionKind.GYRO_WHEEL &&
+                    if (draft.kind != ActionKind.Q36_MOTION_DIAL && draft.kind != ActionKind.GYRO_MOUSE_DRAG &&
+                        draft.kind != ActionKind.GYRO_WHEEL &&
                         draft.kind != ActionKind.PASS
                     ) {
                         AdvancedSettings(
@@ -312,7 +321,7 @@ private fun SendModeEditor(draft: MappingDraft, ready: Boolean, showModes: Boole
                         LocalMenus.current.find { it.id == output.menuId }?.name
                     ActionKind.MACRO -> "键盘宏 · ${output.macro.size} 步"
                     ActionKind.TOUCH -> "触屏 · ${output.variants.size} 种布局"
-                    ActionKind.PASS, ActionKind.Q36_MOTION_DIAL -> output.kind.label
+                    ActionKind.PASS, ActionKind.Q36_MOTION_DIAL, ActionKind.GYRO_MOUSE_DRAG -> output.kind.label
                 }
                 RuleEditorOptionChip("$name · ${summary ?: "待设置"}", position == index, ready) {
                     onChange(draft.selectOutput(position))
@@ -673,7 +682,8 @@ private fun RuleEditorActionMenu(
     val kinds = ActionKind.entries.filter { kind ->
         (canPass || kind != ActionKind.PASS) && (!entry || kind !in listOf(ActionKind.WHEEL, ActionKind.MENU)) &&
             (kind != ActionKind.Q36_MOTION_DIAL || !entry && canUseQ36MotionDial) &&
-            (kind != ActionKind.GYRO_WHEEL || binding && !entry && canUseGyroWheel)
+            (kind != ActionKind.GYRO_WHEEL || binding && !entry && canUseGyroWheel) &&
+            (kind != ActionKind.GYRO_MOUSE_DRAG || !entry)
     }
     var expanded by remember(ready) { mutableStateOf(false) }
     Box {
@@ -1057,7 +1067,7 @@ private fun KeyControl(
 @Composable
 internal fun JoyConMotionCheck(host: UiHost, device: DeviceIdentity?, keyboardReady: Boolean) {
     if (device == null) {
-        SupportingText("连接 Joy-Con 后可检测体感输入。")
+        SupportingText("连接支持体感输入的 HID 设备后可检测体感输入。")
         return
     }
     var status by remember(device) { mutableStateOf("") }
@@ -1065,7 +1075,7 @@ internal fun JoyConMotionCheck(host: UiHost, device: DeviceIdentity?, keyboardRe
         val probe = try {
             host.observeHid(device, "gyroCheck") { status = it }
         } catch (failure: Exception) {
-            status = failure.message ?: "无法检测 Joy-Con 体感输入"
+            status = failure.message ?: "无法检测 HID 设备体感输入"
             null
         }
         onPauseOrDispose { probe?.close() }
@@ -1104,6 +1114,113 @@ internal fun Q36MotionDialEditor(draft: MappingDraft, ready: Boolean, onChange: 
         onChange(draft.copy(rightKeys = it))
     }
     SupportingText("按住按钮或保持摇杆方向，倾斜手柄发送快捷键。松开按钮或摇杆回中即停。")
+}
+
+private val GyroMouseDragSpeeds = listOf(80, 160, 260, 400, 600)
+
+@Composable
+internal fun GyroMouseDragEditor(
+    draft: MappingDraft,
+    apps: List<UiApp>,
+    ready: Boolean,
+    onChange: (MappingDraft) -> Unit,
+    onSelectApp: ((UiApp) -> Unit) -> Unit,
+    onPickMouseDragOrigin: ((String, TouchLayout) -> Unit)?,
+) {
+    SectionTitle("拖动目标")
+    RuleEditorActions {
+        MouseDragTarget.entries.forEach { target ->
+            RuleEditorOptionChip(target.label, draft.target == target, ready) {
+                onChange(draft.copy(target = target))
+            }
+        }
+    }
+    SupportingText(if (draft.target.isCanvas) "画布拖动使用鼠标中键。" else "滑块拖动使用鼠标左键。")
+
+    SectionTitle("移动速度")
+    RuleEditorActions {
+        GyroMouseDragSpeeds.forEach { speed ->
+            RuleEditorOptionChip("$speed px/弧度", draft.mouseDragSpeed == speed, ready) {
+                onChange(draft.copy(mouseDragSpeed = speed))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("反向拖动", style = MaterialTheme.typography.titleSmall)
+            SupportingText("反转体感倾斜与鼠标移动的对应方向。")
+        }
+        Switch(
+            checked = draft.mouseDragReverse,
+            enabled = ready,
+            onCheckedChange = { onChange(draft.copy(mouseDragReverse = it)) },
+        )
+    }
+
+    val selectedPackage = draft.anchorPackage ?: draft.packageName
+    Text("拖动起点", style = MaterialTheme.typography.titleSmall)
+    if (selectedPackage == null) {
+        RuleEditorTonalButton("选择目标应用", ready) {
+            onSelectApp { app -> onChange(draft.copy(anchorPackage = app.packageName)) }
+        }
+    } else {
+        val appName = apps.firstOrNull { it.packageName == selectedPackage }?.label ?: selectedPackage
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(appName, style = MaterialTheme.typography.bodyLarge)
+                SupportingText(selectedPackage)
+            }
+            RuleEditorTextButton("更换应用", ready) {
+                onSelectApp { app -> onChange(draft.copy(anchorPackage = app.packageName)) }
+            }
+        }
+    }
+
+    val configuredPackages = draft.anchors.map { it.packageName }.distinct()
+    if (configuredPackages.size > 1) {
+        SupportingText("已保存起点的应用")
+        RuleEditorActions {
+            configuredPackages.forEach { packageName ->
+                val appName = apps.firstOrNull { it.packageName == packageName }?.label ?: packageName
+                RuleEditorOptionChip(
+                    appName,
+                    selectedPackage == packageName,
+                    ready,
+                ) { onChange(draft.copy(anchorPackage = packageName)) }
+            }
+        }
+    }
+
+    if (selectedPackage == null) {
+        SupportingText("选择目标应用后，可分别为每种窗口布局保存体感鼠标起点。")
+    } else {
+        TouchLayout.entries.forEach { layout ->
+            val anchor = draft.anchors.firstOrNull {
+                it.packageName == selectedPackage && it.layout == layout
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(layout.label(), style = MaterialTheme.typography.titleSmall)
+            SupportingText(
+                if (anchor == null) "尚未拾取起点" else
+                    "X ${(anchor.point.x * 100).roundToInt()}% · Y ${(anchor.point.y * 100).roundToInt()}% · " +
+                        "${anchor.referenceWidthPx}×${anchor.referenceHeightPx}px",
+            )
+            RuleEditorActions {
+                RuleEditorTonalButton(
+                    if (anchor == null) "拾取起点" else "重新拾取",
+                    ready && onPickMouseDragOrigin != null,
+                ) { onPickMouseDragOrigin?.invoke(selectedPackage, layout) }
+                if (anchor != null) {
+                    RuleEditorTextButton("移除", ready) {
+                        onChange(draft.copy(anchors = draft.anchors - anchor))
+                    }
+                }
+            }
+        }
+        if (onPickMouseDragOrigin == null) {
+            SupportingText("当前页面未接入起点拾取回调。")
+        }
+    }
 }
 
 @Composable

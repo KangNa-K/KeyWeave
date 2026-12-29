@@ -67,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -84,7 +85,9 @@ import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.OutputAction
 import com.knj.keyweave.model.Trigger
 import com.knj.keyweave.model.TriggerGesture
+import com.knj.keyweave.model.Transport
 import com.knj.keyweave.runtime.gamepadScanCode
+import com.knj.keyweave.runtime.isChordKey
 import com.knj.keyweave.tourbox.TourBoxControl
 
 internal data class MappingOverviewInput(val trigger: Trigger, val rows: List<RuleRow>) {
@@ -202,7 +205,7 @@ internal fun MappingOverview(
     diagram: DeviceDiagram.Pad? = pad?.padDiagram,
     settings: HidSettings = HidSettings(),
     customTemplate: CustomDeviceTemplate? = null,
-    customDevice: DeviceIdentity? = null,
+    hidDevice: DeviceIdentity? = pad,
     editingKey: InputControl.Key? = null,
     physicalSelectionEnabled: Boolean = true,
     customMotion: CustomDeviceMotion = CustomDeviceMotion(),
@@ -213,6 +216,11 @@ internal fun MappingOverview(
     onSelect: (String?) -> Unit,
     onCapture: () -> Unit,
     onBinding: (String, Trigger, RuleRow?) -> Unit,
+    deviceSettings: Map<String, HidSettings> = emptyMap(),
+    physicalEntry: MappingOverviewEntry? = null,
+    onPhysicalEntry: ((MappingOverviewEntry) -> Unit)? = null,
+    chordCaptureReady: Boolean = false,
+    onCaptureChord: (() -> Unit)? = null,
     onCustomControl: (CustomDeviceControl, CustomSignalSlot) -> Unit = { _, _ -> },
     onCalibratePad: (Int, String) -> Unit = { _, _ -> },
     usageHeatActive: Boolean = false,
@@ -244,6 +252,7 @@ internal fun MappingOverview(
     var query by rememberSaveable(searchEnabled) { mutableStateOf("") }
     var searchOpen by rememberSaveable(searchEnabled) { mutableStateOf(false) }
     var focusSearch by remember(searchEnabled) { mutableStateOf(false) }
+    var searchFocused by remember(searchEnabled) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -265,37 +274,42 @@ internal fun MappingOverview(
             entry.inputs.flatMap { it.rows }.bindingPreview(menus)?.let { slot to it }
         }.toMap()
     }
-    var livePhysicalEntry by remember(pad?.id) { mutableStateOf<MappingOverviewEntry?>(null) }
-    var lastPhysicalSequence by remember(pad?.id) { mutableStateOf(recentPress?.sequence) }
-    LaunchedEffect(recentPress?.sequence, pad?.id, showPad, ready, captureReady, editorContent != null) {
+    var localPhysicalEntry by remember(hidDevice?.id) { mutableStateOf<MappingOverviewEntry?>(null) }
+    var lastPhysicalSequence by remember(hidDevice?.id) { mutableStateOf(recentPress?.sequence) }
+    LaunchedEffect(recentPress?.sequence, hidDevice?.id) {
         val signal = recentPress ?: return@LaunchedEffect
         if (signal.sequence == lastPhysicalSequence) return@LaunchedEffect
         lastPhysicalSequence = signal.sequence
-        val device = pad ?: return@LaunchedEffect
-        if (!physicalSelectionEnabled || !showPad || !ready || !captureReady || editorContent != null ||
-            signal.deviceId != device.id || !signal.down || signal.repeat
+        if (!physicalSelectionEnabled || searchFocused || !ready || !captureReady || editorContent != null ||
+            !signal.down || signal.repeat
         ) return@LaunchedEffect
+        val device = (hidDevice ?: devices[signal.deviceId].takeIf { searchEnabled })
+            ?.takeIf { it.transport == Transport.HID && it.id == signal.deviceId } ?: return@LaunchedEffect
+        val inputSettings = if (hidDevice != null) settings else deviceSettings[device.id] ?: HidSettings()
 
-        val control = device.resolveHidKey(settings, signal.key) ?: return@LaunchedEffect
-        val held = signal.heldKeys.mapNotNull { device.resolveHidKey(settings, it) }.distinct()
-        if (control !in held) return@LaunchedEffect
-        val prefixes = held.filterNot { it == control }
-        val opensDetails = when (diagram) {
-            DeviceDiagram.Micro -> prefixes.size == 1
-            DeviceDiagram.Q36Pro, is DeviceDiagram.JoyCon -> prefixes.size <= 1
-            else -> false
-        }
-        if (!opensDetails) return@LaunchedEffect
+        val control = device.resolveCustomSignal(inputSettings, signal.key)?.takeIf { it.isChordKey() }
+            ?: return@LaunchedEffect
+        val held = signal.heldKeys.mapNotNull { device.resolveCustomSignal(inputSettings, it) }
+            .filter { it.isChordKey() }
+            .distinctBy { it.keyCode }
+        if (held.none { it.keyCode == control.keyCode }) return@LaunchedEffect
+        val prefixes = held.filterNot { it.keyCode == control.keyCode }
+        val selectsSingleKey = diagram == DeviceDiagram.Q36Pro || diagram is DeviceDiagram.JoyCon
+        if (prefixes.size != 1 && !(prefixes.isEmpty() && selectsSingleKey)) return@LaunchedEffect
 
         val trigger = Trigger(control, prefix = prefixes.singleOrNull())
         val entry = device.padEntry(trigger)
-        livePhysicalEntry = entry
-        onSelect(entry.id)
+        if (onPhysicalEntry == null) {
+            localPhysicalEntry = entry
+            onSelect(entry.id)
+        } else {
+            onPhysicalEntry(entry)
+        }
     }
     val selected = selectedId?.let { id ->
         bindings.values.firstOrNull { it.id == id }
             ?: entries.firstOrNull { it.id == id }
-            ?: livePhysicalEntry?.takeIf { it.id == id }
+            ?: (physicalEntry ?: localPhysicalEntry)?.takeIf { it.id == id }
     }
     var browserOpen by rememberSaveable(pad?.id) { mutableStateOf(false) }
     val browsing = pad != null && browserOpen && selected == null && editorContent == null
@@ -370,6 +384,11 @@ internal fun MappingOverview(
                     BindingDetailHeader(title(detail), interactive, "返回映射总览", onBack = ::dismissPane)
                     key(detail.id) {
                         LazyColumn(Modifier.fillMaxSize(), userScrollEnabled = interactive) {
+                            if (pad == null && customTemplate == null && detail.physical.prefix != null) {
+                                devices[detail.deviceId]?.let { device ->
+                                    item { SupportingText(device.name) }
+                                }
+                            }
                             detail.inputs.forEach { input ->
                                 val group = input.trigger.control.label().takeIf { detail.wheel != null }
                                 if (group != null) item { SectionTitle(group) }
@@ -436,10 +455,24 @@ internal fun MappingOverview(
                 val width = maxWidth.value / LocalDensity.current.fontScale.coerceAtLeast(1f)
                 val inlineSearch = width >= 640f
                 val searchExpanded = searchOpen || query.isNotEmpty()
+                val chordAction = onCaptureChord
+                val captureBelowTitle = chordAction != null && width < 720f
                 val search: @Composable (Modifier) -> Unit = { fieldModifier ->
-                    MappingSearchField(query, ::updateQuery, fieldModifier.focusRequester(searchRequester)) {
+                    MappingSearchField(query, ::updateQuery, fieldModifier.focusRequester(searchRequester)
+                        .onFocusChanged { searchFocused = it.isFocused }) {
                         focusManager.clearFocus()
                         keyboard?.hide()
+                    }
+                }
+                val captureActions: @Composable () -> Unit = {
+                    HardwareCaptureButton(ready && captureReady, capturing, compact = chordAction == null && width < 295f,
+                        onClick = onCapture)
+                    if (chordAction != null) {
+                        HardwareCaptureButton(ready && chordCaptureReady, capturing = false, idleLabel = "添加组合键") {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                            chordAction()
+                        }
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -467,10 +500,15 @@ internal fun MappingOverview(
                         }
                         if (showPad || showCustom) UsageHeatToggleButton(usageHeatActive, ready, onUsageHeat)
                         when {
-                            pad == null -> HardwareCaptureButton(ready && captureReady, capturing, compact = width < 295f, onClick = onCapture)
+                            pad == null -> if (!captureBelowTitle) captureActions()
                             !expanded -> AllBindingsButton(ready, compact = width < 360f) { showBindings(false) }
                             else -> EmptyBindingsFilter(onlyEmpty, bindings.size - previews.size,
                                 ready && editorContent == null, compact = width < 360f) { showBindings(!onlyEmpty) }
+                        }
+                    }
+                    if (captureBelowTitle) {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            captureActions()
                         }
                     }
                     recentInput?.let { signal ->
@@ -540,19 +578,19 @@ internal fun MappingOverview(
                     }
                     if (showCustom) item(key = "custom/" + customTemplate.id) {
                         val signal = editingKey ?: selected?.physical?.control as? InputControl.Key
-                        val selectedSlot = remember(customTemplate, customDevice, settings, signal) {
-                            if (customDevice == null || signal == null) null else {
+                        val selectedSlot = remember(customTemplate, hidDevice, settings, signal) {
+                            if (hidDevice == null || signal == null) null else {
                                 customTemplate.controls.firstNotNullOfOrNull { control ->
                                     CustomSignalSlot.entries.firstOrNull { slot ->
                                         val raw = control.signal(slot) ?: return@firstOrNull false
-                                        customDevice.resolveCustomSignal(settings, raw)?.normalized() == signal.normalized()
+                                        hidDevice.resolveCustomSignal(settings, raw)?.normalized() == signal.normalized()
                                     }?.let { control.id to it }
                                 }
                             }
                         }
                         CustomBindingDiagram(
                             template = customTemplate,
-                            device = customDevice,
+                            device = hidDevice,
                             settings = settings,
                             selectedControlId = selectedSlot?.first,
                             selectedSlot = selectedSlot?.second,

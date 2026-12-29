@@ -269,7 +269,11 @@ internal fun DevicesPage(
                 TourBoxConnectionControls(state, liveTourBox, ready, onDeviceAction,
                     showProgress = state.tourBoxConnecting)
                 HorizontalDivider()
-                HidConnectionEntry(ready)
+                HidConnectionEntry(
+                    ready = ready,
+                    joyCon2Status = state.joyConSleepStatus["joycon2:status"],
+                    onConnectJoyCon2 = { onDeviceAction(UiDeviceAction.CONNECT_JOYCON2, null) },
+                )
             }
             ManagementPanel {
                 SectionTitle("自定义设备")
@@ -425,7 +429,11 @@ private fun DeviceGroup(
 }
 
 @Composable
-private fun HidConnectionEntry(ready: Boolean) {
+private fun HidConnectionEntry(
+    ready: Boolean,
+    joyCon2Status: String?,
+    onConnectJoyCon2: () -> Unit,
+) {
     val context = LocalContext.current
     var unavailable by remember { mutableStateOf(false) }
     SectionTitle("键盘与手柄")
@@ -439,6 +447,11 @@ private fun HidConnectionEntry(ready: Boolean) {
         }
     }, enabled = ready) { Text("打开系统蓝牙") }
     if (unavailable) ErrorMessage("请在系统设置中打开蓝牙并配对设备。")
+    HorizontalDivider()
+    SectionTitle("Joy-Con 2")
+    SupportingText("按住手柄的 SYNC 键进入连接广播，KeyWeave 会扫描并自动回连。")
+    FilledTonalButton(onClick = onConnectJoyCon2, enabled = ready) { Text("扫描并连接 Joy-Con 2") }
+    joyCon2Status?.let { SupportingText(it) }
 }
 
 @Composable

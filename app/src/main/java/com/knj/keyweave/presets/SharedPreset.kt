@@ -81,7 +81,7 @@ internal fun List<SharedRule>.menuIds() = flatMap { it.actions }
 internal const val Q36_PREVIEW_DEVICE_NAME = "Q36 Pro for KM Keyboard"
 
 internal fun List<SharedRule>.requiresQ36MotionDial() =
-    any { rule -> rule.actions.any { it is OutputAction.Q36MotionDial } }
+    any { rule -> rule.actions.any { it is OutputAction.Q36MotionDial || it is OutputAction.GyroMouseDrag } }
 
 internal fun ActionMenu.portable() = copy(items = items.map { item ->
     if (item.action is OutputAction.Touch) item.copy(action = OutputAction.PendingTouch()) else item

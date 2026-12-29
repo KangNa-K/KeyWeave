@@ -9,6 +9,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.knj.keyweave.MapperApplication
 import com.knj.keyweave.touch.TouchRecorder
+import com.knj.keyweave.touch.MouseDragOriginPicker
 import com.knj.keyweave.touch.TouchReplayer
 
 class MapperAccessibilityService : AccessibilityService() {
@@ -18,6 +19,8 @@ class MapperAccessibilityService : AccessibilityService() {
     internal lateinit var replayer: TouchReplayer
         private set
     internal lateinit var recorder: TouchRecorder
+        private set
+    internal lateinit var originPicker: MouseDragOriginPicker
         private set
 
     private val receiver = object : BroadcastReceiver() {
@@ -38,6 +41,7 @@ class MapperAccessibilityService : AccessibilityService() {
         resolver = FocusResolver(this)
         replayer = TouchReplayer(this, ::resolveFocus)
         recorder = TouchRecorder(this, ::resolveFocus, replayer)
+        originPicker = MouseDragOriginPicker(this, ::resolveFocus)
         if (!registered) {
             androidx.core.content.ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -72,6 +76,7 @@ class MapperAccessibilityService : AccessibilityService() {
 
     private fun disconnect() {
         if (!registered) return
+        if (::originPicker.isInitialized) originPicker.cancel()
         runtime.detach(this)
         unregisterReceiver(receiver)
         unregisterReceiver(packageReceiver)

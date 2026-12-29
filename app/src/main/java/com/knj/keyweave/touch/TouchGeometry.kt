@@ -96,9 +96,13 @@ internal object TouchPolicy {
     }
 
     fun matchesGeometry(variant: TouchVariant, area: TouchArea): Boolean {
-        if (!area.isUsable || variant.referenceWidthPx < 2 || variant.referenceHeightPx < 2) return false
-        val widthRatio = area.width.toDouble() / variant.referenceWidthPx
-        val heightRatio = area.height.toDouble() / variant.referenceHeightPx
+        return matchesGeometry(variant.referenceWidthPx, variant.referenceHeightPx, area.width, area.height)
+    }
+
+    fun matchesGeometry(referenceWidthPx: Int, referenceHeightPx: Int, areaWidth: Int, areaHeight: Int): Boolean {
+        if (areaWidth < 2 || areaHeight < 2 || referenceWidthPx < 2 || referenceHeightPx < 2) return false
+        val widthRatio = areaWidth.toDouble() / referenceWidthPx
+        val heightRatio = areaHeight.toDouble() / referenceHeightPx
         return withinRatio(widthRatio, 1.20) && withinRatio(heightRatio, 1.20) &&
             withinRatio(widthRatio / heightRatio, 1.10)
     }

@@ -200,8 +200,7 @@ internal fun PadDeviceDiagram(
     heatMode: Boolean = heatLevels.isNotEmpty(),
 ) {
     val viewport = diagram.viewport(showShoulderLabels)
-    val directionalPivot = when (diagram) {
-        DeviceDiagram.Q37Pro -> q37DpadCenter
+    val directionalPivot = diagram.q37ProLayout?.dpadCenter ?: when (diagram) {
         is DeviceDiagram.JoyCon -> joyConDpadCenter
         else -> dpad
     }
@@ -231,7 +230,8 @@ internal fun PadDeviceDiagram(
                         when (diagram) {
                             DeviceDiagram.Micro -> drawMicroShell(colors)
                             DeviceDiagram.Q36Pro -> drawQ36ProShell(colors)
-                            DeviceDiagram.Q37Pro -> drawQ37ProShell(colors)
+                            DeviceDiagram.Q37Pro, DeviceDiagram.Q37ProStickTop ->
+                                drawQ37ProShell(colors, checkNotNull(diagram.q37ProLayout))
                             DeviceDiagram.W911 -> drawW911Shell(colors)
                             is DeviceDiagram.JoyCon -> drawJoyConShells(diagram, colors, rotation)
                         }
@@ -243,7 +243,7 @@ internal fun PadDeviceDiagram(
                     scale(unit.toPx(), pivot = Offset.Zero) {
                         when (diagram) {
                             DeviceDiagram.Q36Pro -> drawQ36ProStick(colors)
-                            DeviceDiagram.Q37Pro -> drawQ37ProDpad(colors)
+                            DeviceDiagram.Q37Pro, DeviceDiagram.Q37ProStickTop -> drawQ37ProDpad(colors)
                             DeviceDiagram.W911 -> Unit
                             is DeviceDiagram.JoyCon -> Unit
                             DeviceDiagram.Micro -> {
@@ -315,7 +315,7 @@ internal fun PadDeviceDiagram(
                                         drawJoyConFace(key.id, fill, ink, border, accent, rotation, diagram.secondGeneration)
                                     } else if (diagram == DeviceDiagram.W911) {
                                         drawW911Face(key, fill, ink, border, accent)
-                                    } else if (diagram == DeviceDiagram.Q37Pro) {
+                                    } else if (diagram.q37ProLayout != null) {
                                         drawQ37ProFace(key.id, fill, ink, border, accent, rotation)
                                     } else if (diagram == DeviceDiagram.Q36Pro && (key.id <= 4 || key.id >= 13)) {
                                         drawQ36ProFace(key.id, fill, ink, border, accent, rotation)

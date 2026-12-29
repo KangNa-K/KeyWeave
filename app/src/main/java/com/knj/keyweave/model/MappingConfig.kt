@@ -47,6 +47,7 @@ data class ActionFeedbackSettings(
 enum class HidDiagram(val label: String) {
     Q36_PRO("Q36 Pro"),
     Q37_PRO("Q37 Pro"),
+    Q37_PRO_STICK_TOP("Q37 Pro（左摇杆上置）"),
     JOY_CON_LEFT("左 Joy-Con"),
     JOY_CON_RIGHT("右 Joy-Con"),
     JOY_CON_PAIR("左右 Joy-Con"),
@@ -84,6 +85,7 @@ data class Profile(
     val preferStylus: Boolean = true,
     val scopedPlans: List<ScopedPlans> = emptyList(),
     val planBars: List<PlanBarSettings> = emptyList(),
+    val tourBoxMouseDrags: List<TourBoxMouseDragBinding> = emptyList(),
 )
 
 @Serializable
@@ -200,9 +202,23 @@ enum class Q36MotionAxis(
 }
 
 internal val DeviceIdentity.supportsMotionDial: Boolean
-    get() = isQ36ProKMode() || joyConLayout() != null
+    // A motion dial is driven by the HID device's sensor stream. Device names
+    // cannot reliably describe whether a custom controller exposes that stream,
+    // so all external HID devices can configure the action and the runtime
+    // reports a concrete sensor error when the device has no usable gyro.
+    get() = transport == Transport.HID
 
 internal fun DeviceIdentity.supportsQ36MotionDial(trigger: Trigger, sendMode: SendMode): Boolean {
+    val key = trigger.control as? InputControl.Key ?: return false
+    val prefix = trigger.prefix
+    val validPrefix = trigger.tourBoxPrefix == null && (prefix == null ||
+        (!prefix.isRotation && isPhysicalKeyCode(prefix.keyCode) && prefix.scanCode >= 0 &&
+            prefix.keyCode != key.keyCode))
+    return supportsMotionDial && isPhysicalKeyCode(key.keyCode) && key.scanCode >= 0 && !key.isRotation &&
+        validPrefix && trigger.gesture == TriggerGesture.PRESS && sendMode == SendMode.STANDARD
+}
+
+internal fun DeviceIdentity.supportsGyroMouseDrag(trigger: Trigger, sendMode: SendMode): Boolean {
     val key = trigger.control as? InputControl.Key ?: return false
     val prefix = trigger.prefix
     val validPrefix = trigger.tourBoxPrefix == null && (prefix == null ||
@@ -255,6 +271,14 @@ sealed interface OutputAction {
         val leftKeys: List<Int>,
         val rightKeys: List<Int>,
         val axis: Q36MotionAxis = Q36MotionAxis.HORIZONTAL,
+    ) : OutputAction
+
+    @Serializable @SerialName("gyroMouseDrag")
+    data class GyroMouseDrag(
+        val target: MouseDragTarget = MouseDragTarget.SLIDER_HORIZONTAL,
+        val reverseDirection: Boolean = false,
+        val speed: Int = 260,
+        val anchors: List<MouseDragAnchor> = emptyList(),
     ) : OutputAction
 
     @Serializable @SerialName("macro")

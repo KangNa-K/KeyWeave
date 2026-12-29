@@ -126,12 +126,21 @@ class Q36MotionDialTest {
     }
 
     @Test
-    fun actionAvailabilityAndValidationMatchForButtonDeviceAndGesture() {
+    fun actionAvailabilityAndValidationMatchForHidButtonAndGesture() {
         assertTrue(MappingDraft.from("default", rule).canUseQ36MotionDial(device))
+        for (target in listOf(
+            device.copy(name = "Generic Gyro Keyboard"),
+            device.copy(name = "ShanWan Q36 Pro XInput Controller"),
+            device.copy(name = "ShanWan Q36 Pro"),
+        )) {
+            val candidate = rule.copy(deviceId = target.id)
+            val draft = MappingDraft.from("default", candidate)
+            val before = config(target)
+            assertTrue(draft.canUseQ36MotionDial(target))
+            assertNull(draft.issue(before))
+            assertEquals(candidate, ConfigStore.decode(ConfigStore.encode(config(target, listOf(candidate)))).activeProfile.rules.single())
+        }
         val unsupported = listOf(
-            device.copy(name = "Generic Keyboard") to trigger,
-            device.copy(name = "ShanWan Q36 Pro XInput Controller") to trigger,
-            device.copy(name = "ShanWan Q36 Pro") to trigger,
             device.copy(transport = Transport.TOURBOX_USB) to Trigger(InputControl.TourBox(1)),
             device to trigger.copy(control = axisKey(7, positive = true)),
             device to trigger.copy(prefix = InputControl.Key(KeyEvent.KEYCODE_BUTTON_B, 305),

@@ -9,7 +9,8 @@ internal class GestureOutput {
     private val positions = mutableMapOf<Pair<String, String>, Int>()
 
     fun onPress(connection: String, rule: Rule, doubleCandidate: Boolean = false): OutputAction? = when {
-        rule.action is OutputAction.Q36MotionDial -> rule.action.takeUnless { doubleCandidate }
+        rule.action is OutputAction.Q36MotionDial || rule.action is OutputAction.GyroMouseDrag ->
+            rule.action.takeUnless { doubleCandidate }
         rule.sendMode == SendMode.AB -> rule.action
         rule.action.isContinuousPressOutput() && rule.sendMode == SendMode.ROTATION -> nextRotation(connection, rule)
         rule.action.isContinuousPressOutput() -> rule.action
@@ -18,7 +19,7 @@ internal class GestureOutput {
 
     fun onGesture(connection: String, rule: Rule): OutputAction? {
         // Motion dials start on press and stop with their physical trigger.
-        if (rule.action is OutputAction.Q36MotionDial) return null
+        if (rule.action is OutputAction.Q36MotionDial || rule.action is OutputAction.GyroMouseDrag) return null
         if (rule.sendMode == SendMode.AB) return rule.extraActions.single()
         if (rule.sendMode != SendMode.ROTATION) return rule.action
         return nextRotation(connection, rule)

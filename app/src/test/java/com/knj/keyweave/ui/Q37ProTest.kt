@@ -12,9 +12,11 @@ import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.calibratePadControl
 import com.knj.keyweave.model.padControls
 import com.knj.keyweave.model.slotKey
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Q37ProTest {
@@ -68,6 +70,35 @@ class Q37ProTest {
         assertEquals(original, restored.withHidDiagram(unknown, null))
     }
 
+    @Test fun alternateLayoutKeepsPhysicalSlotsAndMatchesTheReferencePositions() {
+        val diagram = DeviceDiagram.Q37ProStickTop
+        assertEquals("q37ProStickTop", diagram.key)
+        assertEquals("ShanWan Q37 Pro（左摇杆上置）", diagram.title)
+        assertEquals((1..26).toList(), diagram.keys.map { it.id })
+        fun center(slot: Int) = diagram.keys.single { it.id == slot }.center
+
+        assertEquals(Offset(147f, 125f), center(1))
+        assertEquals(Offset(121f, 151f), center(3))
+        assertEquals(Offset(173f, 151f), center(4))
+        assertEquals(Offset(86f, 84f), center(15))
+        assertEquals(Offset(86f, 59f), center(17))
+        assertEquals(Offset(327f, 52f), center(8))
+        assertEquals(Offset(295f, 83f), center(7))
+        assertEquals(Offset(359f, 83f), center(6))
+        assertEquals(Offset(327f, 114f), center(5))
+        assertEquals(Offset(266f, 151f), center(25))
+        assertTrue(diagram.keys.all { it.hit.contains(it.center) })
+    }
+
+    @Test fun alternateLayoutSelectionRoundTripsAndStaysScopedToTheDevice() {
+        val original = MappingConfig().withHidDiagram(device, HidDiagram.Q37_PRO_STICK_TOP)
+        val restored = ConfigStore.decode(ConfigStore.encode(original))
+
+        assertEquals(HidDiagram.Q37_PRO_STICK_TOP, restored.hidDiagrams[device.id])
+        assertEquals(DeviceDiagram.Q37ProStickTop, restored.padDiagram(device))
+        assertEquals(DeviceDiagram.Q37Pro, restored.padDiagram(device.copy(id = "another-device")))
+    }
+
     @Test fun bothSticksRotateClockwiseWithTheDpad() {
         val expected = listOf(
             listOf(1, 2, 3, 4),
@@ -75,17 +106,19 @@ class Q37ProTest {
             listOf(2, 1, 4, 3),
             listOf(3, 4, 2, 1),
         )
-        for (rotation in PadRotation.entries) {
-            for (first in listOf(1, 17, 21)) {
-                val slots = first until first + 4
-                val displayed = expected[rotation.ordinal].map { it + first - 1 }
-                assertEquals("$rotation group $first", displayed, slots.map(rotation::displaySlot))
-                assertEquals(displayed, slots.map { DeviceDiagram.Q37Pro.displayKey(it, rotation).id })
+        for (diagram in listOf(DeviceDiagram.Q37Pro, DeviceDiagram.Q37ProStickTop)) {
+            for (rotation in PadRotation.entries) {
+                for (first in listOf(1, 17, 21)) {
+                    val slots = first until first + 4
+                    val displayed = expected[rotation.ordinal].map { it + first - 1 }
+                    assertEquals("$diagram $rotation group $first", displayed, slots.map(rotation::displaySlot))
+                    assertEquals(displayed, slots.map { diagram.displayKey(it, rotation).id })
+                }
+                for (slot in (5..16) + (25..26)) {
+                    assertEquals("$diagram $rotation slot $slot", slot, rotation.displaySlot(slot))
+                }
+                assertEquals((1..26).toList(), diagram.keys.map { it.id })
             }
-            for (slot in (5..16) + (25..26)) {
-                assertEquals("$rotation slot $slot", slot, rotation.displaySlot(slot))
-            }
-            assertEquals((1..26).toList(), DeviceDiagram.Q37Pro.keys.map { it.id })
         }
     }
 

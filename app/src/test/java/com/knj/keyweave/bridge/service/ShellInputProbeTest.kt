@@ -425,6 +425,39 @@ Input Reader State (Nums of device: 1):
         }
     }
 
+    @Test fun q37ProWheelReaderKeepsBothSticksIndependentAndSelectsOneDiagonalDirection() {
+        val name = "ShanWan Q37 Pro"
+        val identity = device.copy(name = name)
+        fun q37(text: String) = text.replace("Control Pad", name)
+        val metadata = "min -32767, max 32767, fuzz 250, flat 500, resolution 0"
+        val events = q37(header.substringBefore("\n0001 ")) + "\n" + """
+            events:
+              ABS (0003): 0000  : value 0, $metadata
+                          0001  : value 0, $metadata
+                          0003  : value 0, $metadata
+                          0004  : value 0, $metadata
+            input props:
+              <none>
+            0000 0000 00000000
+            0003 0000 00007fff
+            0003 0001 ffff8001
+            0003 0003 00007fff
+            0003 0004 ffff8001
+            0000 0000 00000000
+            0003 0000 00000000
+            0003 0001 00000000
+            0003 0003 00000000
+            0003 0004 00000000
+            0000 0000 00000000
+        """.trimIndent()
+
+        val updates = runProbe(q37(dump), events, q37(dump), wheelsOnly = true, selectedDevice = identity)
+            .dropLast(1)
+            .map(::withoutJoyConEdgeTimestamp)
+
+        assertEquals(listOf("JOY:READY", "JOY:17:1", "JOY:21:1", "JOY:17:0", "JOY:21:0"), updates)
+    }
+
     private fun withoutJoyConEdgeTimestamp(message: String): String {
         if (!message.startsWith("JOY:") || message == "JOY:READY") return message
         requireNotNull(JoyConEdge.decode(message))

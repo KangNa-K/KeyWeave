@@ -16,7 +16,8 @@ internal fun DeviceIdentity.readMicroKeys(settings: HidSettings) = isMicro &&
 // Android sends a key code alongside the scan. Match the same key as the evdev reader.
 internal fun DeviceIdentity.resolveHidKey(settings: HidSettings, signal: InputControl.Key): InputControl.Key? {
     val raw = if (signal.scanCode > 0 && readMicroKeys(settings)) InputControl.Key(0, signal.scanCode) else signal
-    return settings.resolve(raw)
+    val effective = if (isJoyCon2Ble && settings.mode == HidMode.USB_BUTTONS) settings.copy(mode = HidMode.AUTO) else settings
+    return effective.resolve(raw)
 }
 
 // Linux BTN_DPAD_*, BTN_SOUTH/EAST, BTN_NORTH/WEST, TL/TR, TL2/TR2, SELECT/START.
@@ -33,7 +34,7 @@ internal fun DeviceIdentity.padControls(settings: HidSettings): Map<Int, InputCo
         resolveHidKey(settings, binding.signal)?.let { put(binding.slot, it) }
     }
     joyConLayout()?.joyConControls()?.forEach { (slot, signal) ->
-        val control = settings.resolve(signal) ?: return@forEach
+        val control = resolveHidKey(settings, signal) ?: return@forEach
         if (slot !in keys && values.none { it.keyCode == control.keyCode }) put(slot, control)
     }
     if (isQ36ProKMode() && settings.q36InputEnabled && settings.mode != HidMode.USB_BUTTONS) {

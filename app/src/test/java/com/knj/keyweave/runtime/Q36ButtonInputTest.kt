@@ -174,7 +174,7 @@ class Q36ButtonInputTest {
         assertEquals(listOf(Q36ButtonChange(-4, 4, true)), input.sample(report(x = 192)))
         assertEquals(emptyList<Q36ButtonChange>(), input.sample(report(x = 180)))
         assertEquals(emptyList<Q36ButtonChange>(), input.sample(report(x = 173)))
-        assertEquals(listOf(Q36ButtonChange(-4, 4, false)), input.sample(report(x = 172)))
+        assertEquals(listOf(Q36ButtonChange(-4, 4, false)), input.sample(report(x = 168)))
         assertEquals(emptyList<Q36ButtonChange>(), input.sample(report(x = 180)))
     }
 

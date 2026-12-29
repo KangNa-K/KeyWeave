@@ -84,7 +84,7 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
     internal val joyConRumbleClient: IBinder get() = token
     private val mutableState = MutableStateFlow(State.OFFLINE)
     val state = mutableState.asStateFlow()
-    private var remote: IKeyInjection? = null
+    @Volatile private var remote: IKeyInjection? = null
     private var connection: ServiceConnection? = null
     private var boundTo: IBinder? = null
     private var timeout: Job? = null
@@ -208,6 +208,6 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
 
     private companion object {
         const val PERMISSION_REQUEST = 5101
-        const val BRIDGE_REVISION = 23
+        const val BRIDGE_REVISION = 24
     }
 }

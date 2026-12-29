@@ -37,6 +37,22 @@ class JoyConInputTest {
         assertEquals(listOf(17, 20, 22, 23, -17, -20, 18, 19, -18, -19, -22, -23), edges)
     }
 
+    @Test fun diagonalPressesKeepBothAxesAndReleaseEachAxisIndependently() {
+        val directions = JoyConDirections()
+        val edges = mutableListOf<Int>()
+        fun sample(x: Float, y: Float) {
+            directions.update(false, x, y) { slot, down -> edges += if (down) slot else -slot }
+        }
+
+        sample(.80f, 0f)
+        sample(.55f, -.60f)
+        sample(.55f, -.70f)
+        sample(0f, -.70f)
+        sample(0f, 0f)
+
+        assertEquals(listOf(20, 17, -20, -17), edges)
+    }
+
     @Test fun clickAndRailDefaultsUseOppositeShouldersOnlyOnSeparateControllers() {
         val settings = HidSettings()
         val l = left.padControls(settings)
@@ -47,8 +63,8 @@ class JoyConInputTest {
         assertEquals(InputControl.Key(105, 313), l[28])
         assertEquals(InputControl.Key(102, 310), r[29])
         assertEquals(InputControl.Key(104, 312), r[30])
-        val left2 = left.copy(id = "left2", name = "Joy-Con 2 (L)", productId = 0x2066)
-        val right2 = right.copy(id = "right2", name = "Joy-Con 2 (R)", productId = 0x2067)
+        val left2 = left.copy(id = "left2", name = "Joy-Con 2 (L)", productId = 0x2067)
+        val right2 = right.copy(id = "right2", name = "Joy-Con 2 (R)", productId = 0x2066)
         assertEquals(InputControl.Key(103, 311), left2.padControls(settings)[27])
         assertEquals(InputControl.Key(105, 313), left2.padControls(settings)[28])
         assertEquals(InputControl.Key(102, 310), right2.padControls(settings)[29])
@@ -60,6 +76,28 @@ class JoyConInputTest {
         assertTrue(pair2.padControls(settings).keys.none { it in 27..30 })
         assertTrue(left.padControls(HidSettings(HidMode.USB_BUTTONS)).isEmpty())
         assertTrue(left.copy(name = "Pro Controller", productId = 0x2009).padControls(settings).isEmpty())
+    }
+
+    @Test fun joyCon2BleIdentitiesExposeSleepAndKeepInputAvailableInUsbMode() {
+        val left2 = DeviceIdentity("joycon2:left", "Joy-Con 2 (L)", Transport.HID, 0x057e, 0x2067)
+        val right2 = DeviceIdentity("joycon2:right", "Joy-Con 2 (R)", Transport.HID, 0x057e, 0x2066)
+        val usbMode = HidSettings(mode = HidMode.USB_BUTTONS)
+
+        assertTrue(left2.isJoyCon2Ble)
+        assertTrue(right2.isJoyCon2Ble)
+        assertTrue(left2.supportsJoyConSleep)
+        assertTrue(right2.supportsJoyConSleep)
+        assertEquals(HidDiagram.JOY_CON_2_LEFT, left2.joyConLayout())
+        assertEquals(HidDiagram.JOY_CON_2_RIGHT, right2.joyConLayout())
+        assertEquals(InputControl.Key(19, 544), left2.resolveHidKey(usbMode, InputControl.Key(19, 544)))
+        assertTrue(left2.padControls(usbMode).isNotEmpty())
+    }
+
+    @Test fun q37ProNamesEnableTheDualStickPathWithoutMatchingOtherQModels() {
+        assertTrue(DeviceIdentity("q37", "ShanWan Q37 Pro", Transport.HID).isQ37Pro)
+        assertTrue(DeviceIdentity("q37-km", "Q37Pro for KM Keyboard", Transport.HID).isQ37Pro)
+        assertFalse(DeviceIdentity("q37-plus", "Q37 Plus", Transport.HID).isQ37Pro)
+        assertFalse(DeviceIdentity("q36", "Q36 Pro", Transport.HID).isQ37Pro)
     }
 
     @Test fun calibrationAndBackupKeepAnalogDirectionIndependentOfDpadAndSlot() {

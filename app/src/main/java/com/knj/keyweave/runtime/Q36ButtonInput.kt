@@ -1,6 +1,7 @@
 package com.knj.keyweave.runtime
 
 import com.knj.keyweave.protocol.Q36VendorInputCodec
+import com.knj.keyweave.model.JoyConDirections
 
 internal data class Q36ButtonChange(
     val rawKey: Int,
@@ -34,6 +35,7 @@ internal class Q36ButtonInput {
     private var pressedKeys = emptySet<Int>()
     private var buttonKeys = emptyList<Int>()
     private var stickKeys = emptyList<Int>()
+    private val stickDirections = JoyConDirections()
 
     fun sample(frame: ByteArray): List<Q36ButtonChange>? {
         val keys = Q36VendorInputCodec.decodeKeyList(frame)
@@ -43,12 +45,12 @@ internal class Q36ButtonInput {
         stick?.let { (x, y) ->
             // Captured K-mode stick reports use positive Y for physical up.
             // Compact keyboard-only reports must preserve the last stick state.
-            stickKeys = buildList {
-                for ((key, displacement) in listOf(-1 to y, -2 to -y, -3 to -x, -4 to x)) {
-                    val threshold = if (key in stickKeys) .35f else .5f
-                    if (displacement >= threshold) add(key)
-                }
+            val next = stickKeys.toMutableSet()
+            stickDirections.update(right = false, x = x, y = -y) { slot, down ->
+                val key = -(slot - 16)
+                if (down) next += key else next -= key
             }
+            stickKeys = next.toList().sorted()
         }
         val currentKeys = (buttonKeys + stickKeys).distinct()
         val changes = buildList {
@@ -67,5 +69,6 @@ internal class Q36ButtonInput {
         pressedKeys = emptySet()
         buttonKeys = emptyList()
         stickKeys = emptyList()
+        stickDirections.reset()
     }
 }

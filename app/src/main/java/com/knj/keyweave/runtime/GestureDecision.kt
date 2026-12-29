@@ -33,5 +33,6 @@ internal fun gesturePressDecision(
 internal fun OutputAction.isContinuousPressOutput(): Boolean = when (this) {
     is OutputAction.KeyStroke -> mode == KeyMode.HOLD || mode == KeyMode.KEYBOARD || mode == KeyMode.REPEAT
     is OutputAction.Q36MotionDial -> true
+    is OutputAction.GyroMouseDrag -> true
     else -> false
 }

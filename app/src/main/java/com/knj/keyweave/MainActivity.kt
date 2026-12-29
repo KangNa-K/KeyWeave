@@ -30,6 +30,7 @@ import com.knj.keyweave.migration.LegacyMigration
 import com.knj.keyweave.model.ConfigStore
 import com.knj.keyweave.model.CustomDeviceBackup
 import com.knj.keyweave.model.JoyConRumbleSettings
+import com.knj.keyweave.model.MouseDragAnchor
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
@@ -48,6 +49,7 @@ import com.knj.keyweave.ui.UiDevice
 import com.knj.keyweave.ui.UiDeviceAction
 import com.knj.keyweave.ui.UiHost
 import com.knj.keyweave.ui.UiImportPreview
+import com.knj.keyweave.ui.UiLearnedInput
 import com.knj.keyweave.ui.UiState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -289,6 +291,9 @@ class MainActivity : ComponentActivity(), UiHost {
     override suspend fun probeInput() = runtime.learn(null, probe = true)
     override suspend fun learnInput(deviceId: String?) = runtime.learn(deviceId)
 
+    override suspend fun learnHidChord(deviceId: String?, onPrefix: (UiLearnedInput?) -> Unit) =
+        runtime.learnHidChord(deviceId, onPrefix)
+
     override suspend fun listApps(): List<UiApp> = withContext(Dispatchers.IO) {
         val presetLabels = runCatching {
             PresetRepository.load(this@MainActivity)
@@ -320,6 +325,10 @@ class MainActivity : ComponentActivity(), UiHost {
             UiDeviceAction.CONNECT_BLE -> {
                 ensureBluetoothPermissions()
                 runtime.tourBox.connectBle()
+            }
+            UiDeviceAction.CONNECT_JOYCON2 -> {
+                ensureBluetoothPermissions()
+                runtime.startJoyCon2()
             }
             UiDeviceAction.CONFIRM_USB -> runtime.tourBox.confirmUsb(requireNotNull(candidate))
             UiDeviceAction.CONFIRM_BLE -> runtime.tourBox.confirmBle(requireNotNull(candidate))
@@ -367,16 +376,25 @@ class MainActivity : ComponentActivity(), UiHost {
         }
     }
 
-    private fun openTouchTarget(target: String, layout: TouchLayout) {
+    override suspend fun pickMouseDragAnchor(packageName: String, layout: TouchLayout): MouseDragAnchor? {
+        openTouchTarget(packageName, layout, "起点拾取层")
+        return try {
+            runtime.pickMouseDragAnchor(packageName, layout)
+        } finally {
+            returnFromTouch()
+        }
+    }
+
+    private fun openTouchTarget(target: String, layout: TouchLayout, layerLabel: String = "录制层") {
         check(runtime.accessibility.value) { "请等待无障碍服务连接后重试" }
         require(target != packageName) { "请选择另一个应用作为触屏目标" }
         val split = layout == TouchLayout.SPLIT_PORTRAIT || layout == TouchLayout.SPLIT_LANDSCAPE
         val intent = if (split) null else packageManager.getLaunchIntentForPackage(target)
         val instruction = when (layout) {
-            TouchLayout.PORTRAIT -> "将目标应用切到竖屏，等待录制层"
-            TouchLayout.LANDSCAPE -> "将目标应用切到横屏，等待录制层"
-            TouchLayout.SPLIT_PORTRAIT -> "在 45 秒内将目标应用置于竖屏分屏，再点一下它的窗口"
-            TouchLayout.SPLIT_LANDSCAPE -> "在 45 秒内将目标应用置于横屏分屏，再点一下它的窗口"
+            TouchLayout.PORTRAIT -> "将目标应用切到竖屏，等待$layerLabel"
+            TouchLayout.LANDSCAPE -> "将目标应用切到横屏，等待$layerLabel"
+            TouchLayout.SPLIT_PORTRAIT -> "在 45 秒内将目标应用置于竖屏分屏，再点一下它的窗口，等待$layerLabel"
+            TouchLayout.SPLIT_LANDSCAPE -> "在 45 秒内将目标应用置于横屏分屏，再点一下它的窗口，等待$layerLabel"
         }
         Toast.makeText(this, instruction, Toast.LENGTH_LONG).show()
         if (intent != null) startActivity(intent)
@@ -415,7 +433,7 @@ class MainActivity : ComponentActivity(), UiHost {
                     notices = preview.notices,
                 )
             } else {
-                UiImportPreview(ConfigStore.decode(contents), source = "KeyWeave 备份", restoreBackup = true)
+                UiImportPreview(ConfigStore.decodeBackup(contents), source = "KeyWeave 备份", restoreBackup = true)
             }
         }
     }

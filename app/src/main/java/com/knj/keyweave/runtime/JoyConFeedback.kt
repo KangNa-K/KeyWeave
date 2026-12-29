@@ -16,8 +16,10 @@ import com.knj.keyweave.model.JoyConRumbleSettings
 import com.knj.keyweave.model.JoyConRumbleSettings.Companion.MAX_PULSE_AGE_MS
 import com.knj.keyweave.model.JoyConRumbleSettings.Companion.MIN_PULSE_GAP_MS
 import com.knj.keyweave.model.MappingConfig
+import com.knj.keyweave.model.isJoyCon2Ble
 import com.knj.keyweave.model.joyConLayout
 import com.knj.keyweave.ui.UiJoyConRumbleStatus
+import com.knj.keyweave.runtime.joycon2.JoyCon2RumbleOutput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +55,7 @@ internal class JoyConFeedback(
     private val bridge: KeyboardBridge,
     private val hid: HidDevices,
     private val config: StateFlow<MappingConfig>,
+    private val joyCon2: JoyCon2RumbleOutput,
 ) {
     private val inputManager = context.getSystemService(InputManager::class.java)
     private val connections = mutableMapOf<String, Connection>()
@@ -152,6 +155,7 @@ internal class JoyConFeedback(
         private var preferences: Preferences,
     ) {
         private val identity = entry.identity
+        private val directBle = identity.isJoyCon2Ble
         private val supportsRaw = identity.vendorId == 0x057e && identity.productId in 0x2006..0x2007
         private val worker = Dispatchers.IO.limitedParallelism(1)
         private var native: Vibrator? = null
@@ -188,7 +192,7 @@ internal class JoyConFeedback(
             }
         }
 
-        fun needsNewLease(lease: IKeyInjection?) = supportsRaw && native == null && rawBridge !== lease
+        fun needsNewLease(lease: IKeyInjection?) = !directBle && supportsRaw && native == null && rawBridge !== lease
 
         fun updateBridgeStatus() {
             if (!checkedNative || native != null || !supportsRaw || rawBridge != null) return
@@ -210,6 +214,10 @@ internal class JoyConFeedback(
                 checkedNative = true
                 native = vibrator
                 when {
+                    directBle -> {
+                        val available = joyCon2.isConnected(identity.id)
+                        report(available, if (available) "已连接 · BLE HD 震动可用" else "Joy-Con 2 BLE 震动通道不可用")
+                    }
                     vibrator != null -> report(true, readyMessage)
                     !supportsRaw -> report(false, "此手柄未提供系统震动")
                     rawBridge == null -> updateBridgeStatus()
@@ -270,7 +278,12 @@ internal class JoyConFeedback(
                     ensureActive()
                     if (vibrator != null && now < nextNativePulseAtMs) return@withContext null
                     runCatching {
-                        if (vibrator != null) {
+                        if (directBle) {
+                            joyCon2.pulse(
+                                identity.id, pulse.lowAmplitudeCode, pulse.highAmplitudeCode,
+                                pulse.durationMs, requestedAt,
+                            ) == true
+                        } else if (vibrator != null) {
                             if (currentDevice(entry) == null) return@runCatching false
                             val amplitude = if (vibrator.hasAmplitudeControl()) pulse.systemAmplitude
                                 else VibrationEffect.DEFAULT_AMPLITUDE
@@ -296,6 +309,7 @@ internal class JoyConFeedback(
             pulseJob?.cancel()
             val vibrator = native
             val remote = rawBridge.takeIf { rawStarted && !rawFinished }
+            if (directBle) return scope.launch(worker) { joyCon2.stop(identity.id) }
             if (vibrator == null && remote == null) return null
             return scope.launch(worker) {
                 runCatching {

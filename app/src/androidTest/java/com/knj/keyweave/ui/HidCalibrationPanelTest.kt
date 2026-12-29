@@ -458,6 +458,10 @@ class HidCalibrationPanelTest {
 
 internal open class CalibrationHost(private val device: DeviceIdentity) : UiHost {
     override fun toggleDeviceDiagram(diagram: DeviceDiagram) = Unit
+    override suspend fun pickMouseDragAnchor(
+        packageName: String,
+        layout: com.knj.keyweave.model.TouchLayout,
+    ): com.knj.keyweave.model.MouseDragAnchor? = null
     override val state = MutableStateFlow(UiState(MappingConfig(), devices = listOf(UiDevice(device))))
     val signals = Channel<InputControl.Key>(Channel.UNLIMITED)
     val closed = mutableListOf<String>()
@@ -495,6 +499,8 @@ internal open class CalibrationHost(private val device: DeviceIdentity) : UiHost
 
     override val updates: com.knj.keyweave.update.AppUpdateController get() = error("Unused")
     override suspend fun learnInput(deviceId: String?) = error("Unused")
+    override suspend fun learnHidChord(deviceId: String?, onPrefix: (UiLearnedInput?) -> Unit): UiLearnedInput =
+        error("Unused")
     override suspend fun probeInput() = error("Unused")
     override suspend fun listApps() = apps
     override suspend fun deviceAction(action: UiDeviceAction, candidate: String?) = error("Unused")

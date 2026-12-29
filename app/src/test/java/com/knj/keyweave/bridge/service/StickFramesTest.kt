@@ -1,5 +1,9 @@
 package com.knj.keyweave.bridge.service
 
+import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.JoyConDirections
+import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.isQ37Pro
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -61,6 +65,41 @@ class StickFramesTest {
         frames.accept("0003 0001 ffffff9c")
         frames.accept(sync)
         assertEquals("STICK:1.0:-1.0", samples.last())
+    }
+
+    @Test
+    fun q37ProPairsMapToIndependentSingleDirectionSlots() {
+        assertTrue(DeviceIdentity("q37", "ShanWan Q37 Pro", Transport.HID).isQ37Pro)
+        val metadata = """
+            events:
+              ABS (0003): 0000  : value 0, min -100, max 100, fuzz 0, flat 0, resolution 0
+                          0001  : value 0, min -100, max 100, fuzz 0, flat 0, resolution 0
+                          0003  : value 0, min -100, max 100, fuzz 0, flat 0, resolution 0
+                          0004  : value 0, min -100, max 100, fuzz 0, flat 0, resolution 0
+            input props:
+              <none>
+        """.trimIndent()
+        val capability = readStickInputCapability(metadata.reader().buffered())!!
+        val directions = JoyConDirections(singleDirection = true)
+        val edges = mutableListOf<Int>()
+        val frames = StickFrames(
+            capability.absoluteAxes!!,
+            emit = {},
+            axisCodes = capability.absoluteAxisCodes,
+            additionalPairs = capability.additionalAbsolutePairs,
+        ) { right, x, y ->
+            directions.update(right, x, y) { slot, down -> edges += if (down) slot else -slot }
+        }
+
+        frames.accept(sync)
+        frames.accept("0003 0003 00000064")
+        frames.accept("0003 0004 ffffff9c")
+        frames.accept(sync)
+        frames.accept("0003 0000 00000064")
+        frames.accept("0003 0001 ffffff9c")
+        frames.accept(sync)
+
+        assertEquals(listOf(21, 17), edges)
     }
 
     @Test

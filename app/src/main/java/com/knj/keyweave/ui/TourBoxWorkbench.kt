@@ -139,6 +139,8 @@ internal fun TourBoxWorkbench(
     intro: TourBoxLaunchIntro? = null,
     usageHeatActive: Boolean = false,
     onUsageHeat: () -> Unit = {},
+    onMouseDrags: () -> Unit = {},
+    mouseDragCount: Int = 0,
 ) {
     val allControls = tourBoxControlsFor(model).map { it.id }.toSet()
     val bindings = rows.mapNotNull { row ->
@@ -287,6 +289,12 @@ internal fun TourBoxWorkbench(
                     TextButton(onClick = onConnectDevice, enabled = ready) { Text("连接设备", maxLines = 1) }
                     Box(Modifier.weight(1f))
                 }
+                TextButton(
+                    onClick = onMouseDrags,
+                    enabled = ready && canConfigure,
+                    modifier = Modifier.testTag("tourBoxMouseDragSettings")
+                        .semantics { contentDescription = "鼠标拖拽设置，已配置 $mouseDragCount 项" },
+                ) { Text("拖拽", maxLines = 1) }
                 UsageHeatToggleButton(usageHeatActive, ready, onUsageHeat)
                 AllBindingsButton(ready, compact) { browserOpen = true }
             } else {

@@ -43,6 +43,43 @@ class ConfigStoreTest {
         assertEquals(disabled, ConfigStore.decode(ConfigStore.encode(disabled)))
     }
 
+    @Test fun unknownFieldsInsideHidSettingsDoNotBlockConfigRestore() {
+        val contents = """
+            {
+              "version": 5,
+              "hidSettings": {
+                "left": {
+                  "mode": "SCAN_CODE",
+                  "futureHidSetting": { "enabled": true }
+                }
+              },
+              "futureRootSetting": "ignored"
+            }
+        """.trimIndent()
+
+        val restored = ConfigStore.decode(contents)
+
+        assertEquals(HidSettings(HidMode.SCAN_CODE), restored.hidSettings.getValue("left"))
+    }
+
+    @Test fun backupImportRejectsJsonWithoutConfigProfiles() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ConfigStore.decodeBackup("{\"unrelated\":true}")
+        }
+    }
+
+    @Test fun backupImportAcceptsOlderConfigWithProfilesAndUnknownFields() {
+        val backup = """
+            {
+              "version": 1,
+              "profiles": [{ "id": "default", "name": "默认方案", "devices": [], "rules": [], "pending": [] }],
+              "futureRootSetting": true
+            }
+        """.trimIndent()
+
+        assertEquals(5, ConfigStore.decodeBackup(backup).version)
+    }
+
     @Test
     fun versionOneConfigsWithoutGestureOrHapticSettingsKeepTheNewDefaults() {
         val oldConfig = """

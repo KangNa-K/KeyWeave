@@ -4,7 +4,13 @@ private val joyConName = Regex("""(?i)(?<![a-z0-9])joy[\s_-]*con(?:[\s_-]*(2))?(
 private val joyConSide = Regex("""(?i)\b(left|right|l|r)\b""")
 
 internal val DeviceIdentity.supportsJoyConSleep: Boolean
-    get() = transport == Transport.HID && vendorId == 0x057e && productId in 0x2006..0x2007
+    get() = transport == Transport.HID && (
+        vendorId == 0x057e && productId in 0x2006..0x2007 ||
+            vendorId == 0x057e && productId in 0x2066..0x2067
+        )
+
+internal val DeviceIdentity.isJoyCon2Ble: Boolean
+    get() = transport == Transport.HID && id.startsWith("joycon2:")
 
 internal fun DeviceIdentity.joyConLayout(): HidDiagram? {
     if (transport != Transport.HID) return null
@@ -12,6 +18,12 @@ internal fun DeviceIdentity.joyConLayout(): HidDiagram? {
         when (productId) {
             0x2006 -> return HidDiagram.JOY_CON_LEFT
             0x2007 -> return HidDiagram.JOY_CON_RIGHT
+        }
+    }
+    if (vendorId == 0x057e) {
+        when (productId) {
+            0x2067 -> return HidDiagram.JOY_CON_2_LEFT
+            0x2066 -> return HidDiagram.JOY_CON_2_RIGHT
         }
     }
     val match = joyConName.find(name) ?: return null
@@ -93,7 +105,11 @@ internal data class JoyConEdge(val slot: Int, val down: Boolean, val timestampNa
 }
 
 /** A separate release threshold keeps a partially tilted stick from repeating presses. */
-internal class JoyConDirections {
+internal class JoyConDirections(
+    private val pressThreshold: Float = .50f,
+    private val releaseThreshold: Float = .32f,
+    private val singleDirection: Boolean = false,
+) {
     private var held = 0
 
     fun update(right: Boolean, x: Float, y: Float, emit: (slot: Int, down: Boolean) -> Unit) {
@@ -101,10 +117,19 @@ internal class JoyConDirections {
         val shift = if (right) 4 else 0
         val previous = (held shr shift) and 15
         fun active(bit: Int, value: Float): Int {
-            val threshold = if (previous and bit == 0) .50f else .32f
+            val threshold = if (previous and bit == 0) pressThreshold else releaseThreshold
             return if (value >= threshold) bit else 0
         }
-        val next = active(1, -y) or active(2, y) or active(4, -x) or active(8, x)
+
+        val vertical = active(1, -y) or active(2, y)
+        val horizontal = active(4, -x) or active(8, x)
+        val next = if (!singleDirection || vertical == 0 || horizontal == 0) {
+            vertical or horizontal
+        } else if (kotlin.math.abs(y) >= kotlin.math.abs(x)) {
+            vertical
+        } else {
+            horizontal
+        }
         if (previous == next) return
         held = held xor ((previous xor next) shl shift)
         // Release the old direction before pressing its opposite, even for a fast reversal.
@@ -114,5 +139,9 @@ internal class JoyConDirections {
         for (bit in 0..3) {
             if ((next and previous.inv()) and (1 shl bit) != 0) emit(17 + shift + bit, true)
         }
+    }
+
+    fun reset() {
+        held = 0
     }
 }

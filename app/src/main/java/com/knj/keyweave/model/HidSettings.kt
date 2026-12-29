@@ -209,6 +209,11 @@ internal fun DeviceIdentity.isQ36ProXMode(): Boolean {
         (normalized.contains("xinput") || normalized.contains("xbox") || normalized.contains("controller"))
 }
 
+private val q37ProName = Regex("""(?i)(?<![a-z0-9])q37[\s_-]*p(?:ro)?(?:xkv|xsp)?(?![a-z0-9])""")
+
+internal val DeviceIdentity.isQ37Pro: Boolean
+    get() = transport == Transport.HID && q37ProName.containsMatchIn(name)
+
 /**
  * The six byte motion configuration returned by the Q36 Pro K mode firmware.
  *

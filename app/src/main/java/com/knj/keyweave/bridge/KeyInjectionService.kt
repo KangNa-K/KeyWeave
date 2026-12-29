@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import com.knj.keyweave.bridge.service.ReflectionInputEventGateway
+import com.knj.keyweave.bridge.service.MouseDragExecutor
 import com.knj.keyweave.bridge.service.ShellInputProbe
 import com.knj.keyweave.bridge.service.ShellStylusReader
 import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_FAILED
@@ -11,6 +12,8 @@ import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.JoyConRumbleSettings
 import com.knj.keyweave.model.JoyConSleepSettings
 import com.knj.keyweave.model.Transport
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class KeyInjectionService : IKeyInjection.Stub() {
     private var probe: ShellInputProbe? = null
@@ -179,11 +182,27 @@ class KeyInjectionService : IKeyInjection.Stub() {
     override fun readStylusSnapshot() = stylus.read()
     private val gateway = ReflectionInputEventGateway()
     private val keys = KeyboardKeyState(SystemClock::uptimeMillis, gateway::inject)
-    private var client: IBinder? = null
+    private val mouseLock = Any()
+    private val mouseDrag = MouseDragExecutor(SystemClock::uptimeMillis) { event, buttons, actionButton, targetUid ->
+        gateway.injectMouse(event, buttons, actionButton, targetUid)
+    }
+    private val mouseReleaseScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "keyweave-mouse-release").apply { isDaemon = true }
+    }
+    private class MouseOwner(val token: IBinder, val death: IBinder.DeathRecipient) {
+        var retryScheduled = false
+        var retries = 0
+    }
+    private var mouseOwner: MouseOwner? = null
+    @Volatile private var destroyed = false
+    @Volatile private var client: IBinder? = null
     private val clientDied = IBinder.DeathRecipient {
         synchronized(this) {
             stopReaders()
             keys.releaseAll()
+            synchronized(mouseLock) {
+                if (mouseOwner != null) finishMouseDrag(cancel = true, deferRetry = true)
+            }
             client = null
         }
     }
@@ -231,14 +250,99 @@ class KeyInjectionService : IKeyInjection.Stub() {
     override fun repeat(owner: Long, repeatCount: Int, flags: Int): Int =
         if (client != null) keys.repeat(owner, repeatCount, flags) else KEY_OUTPUT_FAILED
 
-    @Synchronized
-    override fun releaseAll(): Boolean = keys.releaseAll()
+    override fun releaseAll(): Boolean {
+        val releasedKeys = keys.releaseAll()
+        val releasedMouse = synchronized(mouseLock) {
+            if (mouseOwner == null) true else finishMouseDrag(cancel = true, deferRetry = false)
+        }
+        return releasedKeys && releasedMouse
+    }
+
+    override fun beginMouseDrag(token: IBinder, targetUid: Int, x: Float, y: Float, button: Int): Boolean =
+        synchronized(mouseLock) {
+            if (client == null || destroyed || Build.VERSION.SDK_INT < 34 || targetUid < 0 ||
+                !gateway.supportsTargetedMouseInjection || !x.isFinite() || !y.isFinite()
+            ) return@synchronized false
+            if (mouseOwner != null && !finishMouseDrag(cancel = true, deferRetry = true)) {
+                return@synchronized false
+            }
+            val death = IBinder.DeathRecipient {
+                synchronized(mouseLock) {
+                    if (mouseOwner?.token === token) finishMouseDrag(cancel = true, deferRetry = true)
+                }
+            }
+            if (runCatching { token.linkToDeath(death, 0) }.isFailure) return@synchronized false
+            mouseOwner = MouseOwner(token, death)
+            if (!mouseDrag.begin(x, y, button, targetUid)) {
+                finishMouseDrag(cancel = true, deferRetry = true)
+                return@synchronized false
+            }
+            true
+        }
+
+    override fun moveMouseDrag(token: IBinder, x: Float, y: Float): Boolean = synchronized(mouseLock) {
+        val owner = mouseOwner ?: return@synchronized true
+        if (owner.token !== token || !x.isFinite() || !y.isFinite()) return@synchronized false
+        if (mouseDrag.move(x, y)) return@synchronized true
+        finishMouseDrag(cancel = true, deferRetry = true)
+        false
+    }
+
+    override fun endMouseDrag(token: IBinder, cancel: Boolean): Boolean = synchronized(mouseLock) {
+        val owner = mouseOwner ?: return@synchronized true
+        if (owner.token !== token) return@synchronized false
+        finishMouseDrag(cancel, deferRetry = true)
+    }
+
+    private fun finishMouseDrag(cancel: Boolean, deferRetry: Boolean): Boolean {
+        val owner = mouseOwner ?: return true
+        repeat(MOUSE_RELEASE_ATTEMPTS) { attempt ->
+            if (attempt > 0) SystemClock.sleep(MOUSE_RELEASE_RETRY_MILLIS)
+            if (mouseDrag.end(cancel || attempt > 0)) {
+                mouseOwner = null
+                runCatching { owner.token.unlinkToDeath(owner.death, 0) }
+                return true
+            }
+        }
+        if (deferRetry && !owner.retryScheduled && !destroyed) {
+            owner.retryScheduled = true
+            scheduleMouseReleaseRetry(owner)
+        }
+        return false
+    }
+
+    private fun scheduleMouseReleaseRetry(owner: MouseOwner) {
+        runCatching {
+            mouseReleaseScheduler.schedule({
+                synchronized(mouseLock) {
+                    if (mouseOwner !== owner || destroyed) return@synchronized
+                    owner.retryScheduled = false
+                    if (mouseDrag.end(cancel = true)) {
+                        mouseOwner = null
+                        runCatching { owner.token.unlinkToDeath(owner.death, 0) }
+                    } else if (owner.retries < MAX_DEFERRED_MOUSE_RELEASE_RETRIES) {
+                        owner.retries++
+                        owner.retryScheduled = true
+                        scheduleMouseReleaseRetry(owner)
+                    }
+                }
+            }, MOUSE_RELEASE_RETRY_MILLIS, TimeUnit.MILLISECONDS)
+        }.onFailure { owner.retryScheduled = false }
+    }
 
     override fun destroy() {
+        destroyed = true
         synchronized(this) { stopReaders() }
         stylus.close()
         releaseAll()
+        mouseReleaseScheduler.shutdownNow()
         kotlin.system.exitProcess(0)
+    }
+
+    private companion object {
+        const val MOUSE_RELEASE_ATTEMPTS = 3
+        const val MOUSE_RELEASE_RETRY_MILLIS = 25L
+        const val MAX_DEFERRED_MOUSE_RELEASE_RETRIES = 4
     }
 
 }

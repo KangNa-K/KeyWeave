@@ -73,6 +73,10 @@ import com.knj.keyweave.model.CustomDeviceTemplate
 import com.knj.keyweave.model.customDeviceIdentities
 import com.knj.keyweave.model.saveCustomDevice
 import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.MouseDragTarget
+import com.knj.keyweave.model.TourBoxMouseDragBinding
+import com.knj.keyweave.model.MouseDragAnchor
+import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.isGyroButtonKeyCode
 import com.knj.keyweave.model.SendMode
 import com.knj.keyweave.model.Profile
@@ -185,6 +189,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     var dismissedLoadError by rememberSaveable { mutableStateOf<String?>(null) }
     var probe by remember(profile?.id, page) { mutableStateOf<UiLearnedInput?>(null) }
     var operation by remember { mutableStateOf<Operation?>(null) }
+    var recordedPrefix by remember { mutableStateOf<UiLearnedInput?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var apps by remember { mutableStateOf<List<UiApp>>(emptyList()) }
     var appListLoadFailed by remember { mutableStateOf(false) }
@@ -192,6 +197,8 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
     var continueAfterEditing by remember { mutableStateOf<PendingNavigation?>(null) }
     var tuningWheel by rememberSaveable { mutableStateOf<TourBoxWheel?>(null) }
+    var mouseDragManagerOpen by rememberSaveable(profile?.id) { mutableStateOf(false) }
+    var mouseDragDraft by remember(profile?.id) { mutableStateOf<TourBoxMouseDragBinding?>(null) }
     var preview by remember { mutableStateOf<UiImportPreview?>(null) }
     var profileDialog by rememberSaveable { mutableStateOf(false) }
     var customEditorTemplate by rememberSaveable(stateSaver = CustomTemplateSaver) {
@@ -256,6 +263,9 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     }
     val customTemplate = customTemplatesByDevice[activeFilter]
     val pad = availableDevices.firstOrNull { it.id == activeFilter && it.usesBuiltInPad() }
+    var physicalOverviewEntry by remember(profile?.id, activeFilter) {
+        mutableStateOf<MappingOverviewEntry?>(null)
+    }
     val tourBox = selectedDevice?.takeIf { it.transport != Transport.HID }
         ?.let { selected -> availableDevices.first { it.id == selected.id } }
     val viewingConnectedTourBox = connectedTourBox != null && connectedTourBox.id == tourBox?.id
@@ -263,6 +273,10 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         else state.accessibilityReady && state.devices.any {
             it.identity.id == activeFilter && (it.connected || it.needsConfirmation)
         }
+    val chordCaptureReady = state.accessibilityReady && state.devices.any {
+        it.identity.transport == Transport.HID && (activeFilter == null || it.identity.id == activeFilter) &&
+            (it.connected || it.needsConfirmation)
+    }
     val catalog = LocalPresetApps.current
     val scopeChoices = remember(profile, appScope, apps, catalog) {
         listOf(WorkbenchChoice(null, "全局")) +
@@ -296,14 +310,16 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
     var liveTourBoxPress by remember { mutableStateOf<TourBoxPress?>(null) }
     val drawerVisible = drawer.isShowing
     val launcherBlockedByInteraction = draft != null || selectedRule != null || operation != null || confirmation != null ||
-        appRequest != null || tuningWheel != null || modelPicker || tourBoxConnectionOpen ||
+        appRequest != null || tuningWheel != null || mouseDragManagerOpen || mouseDragDraft != null ||
+        modelPicker || tourBoxConnectionOpen ||
         continueAfterEditing != null || preview != null || profileDialog || planDialog != null ||
         keyboardConversion != null || planManagerOpen || drawerVisible
     val awaitingStartup = !startupResolved && !launcherBlockedByInteraction
     val idleMappings = !awaitingStartup && page == Page.MAPPINGS && !launcherBlockedByInteraction
     val visibleTourBoxWorkbench = idleMappings && activeFilter == TOURBOX_FILTER
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val observeTourBox = !usageHeatOpen && visibleTourBoxWorkbench && viewingConnectedTourBox &&
-        LocalWindowInfo.current.isWindowFocused
+        windowFocused
     // Animate the mounted diagram with its existing responsive size and rotation.
     val intro = if (startupResolved && state.devicesLoaded && tourBoxLaunchRequest != 0) {
         remember(tourBoxLaunchRequest) {
@@ -570,6 +586,78 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         }
     }
 
+    fun openMouseDragSettings() {
+        navigate {
+            selectedRule = null
+            mouseDragManagerOpen = true
+            error = null
+        }
+    }
+
+    fun editMouseDrag(binding: TourBoxMouseDragBinding) {
+        error = null
+        mouseDragDraft = binding
+        mouseDragManagerOpen = false
+    }
+
+    fun createMouseDrag() {
+        editMouseDrag(
+            TourBoxMouseDragBinding(
+                id = newId(),
+                modifier = InputControl.TourBox(TourBoxControl.TOP.code),
+                wheel = TourBoxWheel.KNOB,
+                target = MouseDragTarget.SLIDER_HORIZONTAL,
+            ),
+        )
+    }
+
+    fun saveMouseDrag() {
+        val value = mouseDragDraft ?: return
+        val profileId = profile?.id ?: return
+        run("正在保存鼠标拖拽") {
+            host.updateConfig { config ->
+                check(config.profiles.any { it.id == profileId }) { "当前配置组已不存在。" }
+                config.changeProfile(profileId) { latest ->
+                    val current = latest.tourBoxMouseDrags
+                    val next = if (current.any { it.id == value.id }) {
+                        current.map { if (it.id == value.id) value else it }
+                    } else current + value
+                    latest.copy(tourBoxMouseDrags = next)
+                }
+            }
+            mouseDragDraft = null
+            mouseDragManagerOpen = true
+            error = null
+        }
+    }
+
+    fun deleteMouseDrag() {
+        val value = mouseDragDraft ?: return
+        val profileId = profile?.id ?: return
+        run("正在删除鼠标拖拽") {
+            host.updateConfig { config ->
+                check(config.profiles.any { it.id == profileId }) { "当前配置组已不存在。" }
+                config.changeProfile(profileId) { latest ->
+                    latest.copy(tourBoxMouseDrags = latest.tourBoxMouseDrags.filterNot { it.id == value.id })
+                }
+            }
+            mouseDragDraft = null
+            mouseDragManagerOpen = true
+            error = null
+        }
+    }
+
+    fun pickMouseDragOrigin(packageName: String, layout: TouchLayout) {
+        if (operation != null) return
+        error = null
+        run("正在拾取拖拽起点", cancelable = true) {
+            val anchor = host.pickMouseDragAnchor(packageName, layout) ?: return@run
+            val current = mouseDragDraft ?: return@run
+            val anchors = current.anchors.filterNot { it.packageName == packageName && it.layout == layout } + anchor
+            mouseDragDraft = current.copy(anchors = anchors)
+        }
+    }
+
     fun openTourBoxDetail(control: TourBoxControl, device: DeviceIdentity? = connectedTourBox ?: tourBox) {
         showDevice(device, showTourBox = true)
         page = Page.MAPPINGS
@@ -630,6 +718,27 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         navigate {
             run("按一下按钮或转动旋钮", listening = true, learningDevice = target, mappingCapture = true) {
                 openCaptured(current, host.learnInput(target?.id))
+            }
+        }
+    }
+
+    fun showPhysicalEntry(entry: MappingOverviewEntry) {
+        selectedRule = null
+        physicalOverviewEntry = entry
+        selectedOverviewId = entry.id
+    }
+
+    val startChordCapture: () -> Unit = {
+        val target = availableDevices.firstOrNull { it.id == activeFilter && it.transport == Transport.HID }
+        navigate {
+            run("请按住第一个按键，再按下第二个按键。", listening = true, learningDevice = target) {
+                try {
+                    val learned = host.learnHidChord(target?.id) { recordedPrefix = it }
+                    val trigger = Trigger(learned.control, prefix = requireNotNull(learned.prefix))
+                    showPhysicalEntry(learned.device.padEntry(trigger))
+                } finally {
+                    recordedPrefix = null
+                }
             }
         }
     }
@@ -1257,7 +1366,8 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                             val bindingEditor = fixedTourBoxBinding || padLabel != null
                                             val editorRows = if (fixedTourBoxBinding) tourBoxRows else rows
                                             val physicalTrigger = editing.trigger?.physical()?.normalized()
-                                            val occupiedGestures = if (physicalTrigger == null) emptySet() else editorRows.filter {
+                                            val deviceRows = editorRows.filter { fixedTourBoxBinding || it.rule.deviceId == editing.deviceId }
+                                            val occupiedGestures = if (physicalTrigger == null) emptySet() else deviceRows.filter {
                                                 it.rule.id != editing.id && it.rule.trigger.physical().normalized() == physicalTrigger
                                             }.map { it.rule.trigger.gesture }.toSet()
                                             val availableGestures = if (bindingEditor) {
@@ -1267,7 +1377,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                 }.toSet()
                                             } else emptySet()
                                             val addGesture: ((TriggerGesture) -> Unit)? = if (physicalTrigger == null) null else ({ gesture ->
-                                                val siblingExists = editorRows.any {
+                                                val siblingExists = deviceRows.any {
                                                     it.rule.id != editing.id &&
                                                         it.rule.trigger.physical().normalized() == physicalTrigger &&
                                                         it.rule.trigger.gesture == gesture
@@ -1325,6 +1435,17 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                             "内圈切换键不能与当前触发键相同。"
                                                         }
                                                         revise(editing.copy(wheelSelectionButtonCode = key.keyCode))
+                                                    }
+                                                },
+                                                onPickMouseDragOrigin = { packageName, layout ->
+                                                    run("正在拾取体感鼠标起点", cancelable = true) {
+                                                        val anchor = host.pickMouseDragAnchor(packageName, layout)
+                                                            ?: return@run
+                                                        revise(editing.copy(
+                                                            anchors = editing.anchors.filterNot {
+                                                                it.packageName == packageName && it.layout == layout
+                                                            } + anchor,
+                                                        ))
                                                     }
                                                 },
                                                 onBack = { navigate(preserveStatisticsOrigin = true, action = ::finishEditor) },
@@ -1473,6 +1594,8 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                     intro = activeIntro as? TourBoxLaunchIntro,
                                                     usageHeatActive = usageHeatOpen,
                                                     onUsageHeat = { navigate { selectedRule = null; usageHeatOpen = true } },
+                                                    onMouseDrags = ::openMouseDragSettings,
+                                                    mouseDragCount = profile.tourBoxMouseDrags.size,
                                                 )
                                             }
                                         }
@@ -1492,9 +1615,9 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                 intro = activeIntro as? PadLaunchIntro,
                                                 settings = settings,
                                                 customTemplate = customTemplate,
-                                                customDevice = devices[activeFilter],
+                                                hidDevice = devices[activeFilter],
                                                 editingKey = editing?.control as? InputControl.Key,
-                                                physicalSelectionEnabled = !launcherBlockedByInteraction,
+                                                physicalSelectionEnabled = !launcherBlockedByInteraction && windowFocused && !gyroSetupOpen,
                                                 customMotion = customTemplate?.effectiveMotion(state.config.customDeviceMotion) ?: state.config.customDeviceMotion,
                                                 usageHeatActive = usageHeatOpen,
                                                 onUsageHeat = { navigate { selectedRule = null; usageHeatOpen = true } },
@@ -1510,8 +1633,19 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                     (activeFilter == null || signal.deviceId == activeFilter) && signal.deviceId in devices
                                                 },
                                                 recentPress = state.recentHidPress?.takeIf { signal ->
-                                                    (activeFilter == null || signal.deviceId == activeFilter) && signal.deviceId in devices
+                                                    state.accessibilityReady &&
+                                                        (activeFilter == null || signal.deviceId == activeFilter) &&
+                                                        signal.deviceId in connectedIds
                                                 },
+                                                deviceSettings = state.config.hidSettings,
+                                                physicalEntry = physicalOverviewEntry,
+                                                onPhysicalEntry = { entry ->
+                                                    navigate(preserveStatisticsOrigin = statisticsOrigin != null) {
+                                                        showPhysicalEntry(entry)
+                                                    }
+                                                },
+                                                chordCaptureReady = chordCaptureReady,
+                                                onCaptureChord = startChordCapture.takeIf { pad == null && customTemplate == null },
                                                 onSelect = { id ->
                                                     if (id == null && showEditor) {
                                                         navigate(preserveStatisticsOrigin = true, action = ::finishEditor)
@@ -1531,7 +1665,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                                     ) {
                                                         edit(MappingDraft(
                                                             profileId = profile.id, packageName = appScope, deviceId = deviceId,
-                                                            learnedDevice = devices[deviceId]?.takeIf { it.usesBuiltInPad() },
+                                                            learnedDevice = devices[deviceId],
                                                             control = trigger.control, gesture = trigger.gesture,
                                                             prefix = trigger.prefix, tourBoxPrefix = trigger.tourBoxPrefix,
                                                         ))
@@ -1651,8 +1785,45 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
             state.hapticWriteFailed, { tuningWheel = null }, { updateHaptics(wheel, it) },
         )
     }
+    if (mouseDragManagerOpen && profile != null) {
+        TourBoxMouseDragManagerDialog(
+            bindings = profile.tourBoxMouseDrags,
+            appName = { packageName -> apps.appLabel(packageName, catalog) },
+            enabled = operation == null,
+            onAdd = ::createMouseDrag,
+            onEdit = ::editMouseDrag,
+            onClose = { mouseDragManagerOpen = false },
+        )
+    }
+    mouseDragDraft?.let { editingMouseDrag ->
+        TourBoxMouseDragDialog(
+            draft = editingMouseDrag,
+            existing = profile?.tourBoxMouseDrags.orEmpty(),
+            initialPackage = appScope,
+            appName = { packageName -> apps.appLabel(packageName, catalog) },
+            accessibilityReady = state.accessibilityReady,
+            keyboardReady = state.keyboardReady,
+            busy = operation?.label == "正在拾取拖拽起点",
+            error = error,
+            onDraftChange = { mouseDragDraft = it; error = null },
+            onSelectApp = ::pickApp,
+            onPickOrigin = ::pickMouseDragOrigin,
+            onSave = ::saveMouseDrag,
+            onDelete = ::deleteMouseDrag,
+            onCancel = {
+                if (operation?.label == "正在拾取拖拽起点") job?.cancel()
+                mouseDragDraft = null
+                error = null
+            },
+        )
+    }
     operation?.takeIf { it.listening }?.let { listening ->
-        InputRecordingDialog(listening.label, listening.learningDevice) { job?.cancel() }
+        val prefix = recordedPrefix
+        InputRecordingDialog(
+            prompt = listening.label,
+            device = prefix?.device ?: listening.learningDevice,
+            progress = prefix?.let { "已按住 ${it.control.label()}" },
+        ) { job?.cancel() }
     }
     confirmation?.let { request ->
         KeyWeaveAlertDialog(

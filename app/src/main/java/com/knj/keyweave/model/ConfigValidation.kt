@@ -225,6 +225,14 @@ object ConfigValidation {
         }
         val devices = profile.devices.associateBy { it.id }
         require(devices.size == profile.devices.size && devices.keys.none(String::isBlank)) { "设备标识重复或为空" }
+        require(profile.tourBoxMouseDrags.map { it.id }.distinct().size == profile.tourBoxMouseDrags.size &&
+            profile.tourBoxMouseDrags.all { it.id.isNotBlank() }) { "模拟鼠标拖拽标识重复或为空" }
+        profile.tourBoxMouseDrags.forEach(::validateMouseDrag)
+        profile.tourBoxMouseDrags.forEachIndexed { index, drag ->
+            require(profile.tourBoxMouseDrags.drop(index + 1).none(drag::conflictsWith)) {
+                "同一应用中，同一个按住键和旋钮不能重复配置模拟鼠标拖拽"
+            }
+        }
         require(profile.scopedPlans.distinctBy { it.deviceId to it.packageName }.size == profile.scopedPlans.size) { "设备方案范围重复" }
         profile.scopedPlans.forEach { group ->
             require(group.deviceId in devices && (group.packageName == null || packagePattern.matches(group.packageName))) { "方案范围无效" }
@@ -247,7 +255,12 @@ object ConfigValidation {
                 validateTrigger(rule.trigger, device, action)
                 if (action is OutputAction.Q36MotionDial) {
                     require(device.supportsQ36MotionDial(rule.trigger, rule.sendMode)) {
-                        "体感旋钮支持 Joy-Con 和 Q36 Pro K 档，请使用按下触发和标准发送"
+                        "体感旋钮需要外接 HID 设备，并使用实体按键、按下触发和标准发送"
+                    }
+                }
+                if (action is OutputAction.GyroMouseDrag) {
+                    require(device.supportsGyroMouseDrag(rule.trigger, rule.sendMode)) {
+                        "体感鼠标需要外接 HID 设备，并使用实体按键、按下触发和标准发送"
                     }
                 }
                 if (action is OutputAction.PendingTouch) {
@@ -309,6 +322,43 @@ object ConfigValidation {
         }
     }
 
+    private fun validateMouseDrag(drag: TourBoxMouseDragBinding) {
+        require(!drag.modifier.rotary && TourBoxControl.entries.any {
+            it.code == drag.modifier.code && !it.rotary
+        }) { "模拟鼠标拖拽的按住键无效" }
+        require(drag.stepsPerDetent in 1..8) { "模拟鼠标拖拽步进必须在 1 到 8 格之间" }
+        require(drag.anchors.distinctBy { it.packageName to it.layout }.size == drag.anchors.size) {
+            "同一应用和窗口布局只能保存一个拖拽起点"
+        }
+        drag.anchors.forEach { anchor ->
+            require(packagePattern.matches(anchor.packageName)) { "模拟鼠标拖拽的应用包名无效" }
+            require(anchor.referenceWidthPx >= 2 && anchor.referenceHeightPx >= 2) {
+                "模拟鼠标拖拽起点缺少有效的参考窗口尺寸"
+            }
+            require(anchor.point.x.isFinite() && anchor.point.y.isFinite() &&
+                anchor.point.x in 0f..1f && anchor.point.y in 0f..1f) {
+                "模拟鼠标拖拽起点超出窗口范围"
+            }
+        }
+    }
+
+    private fun validateMouseDrag(anchors: List<MouseDragAnchor>, speed: Int, label: String) {
+        require(speed in 80..600) { "${label}速度必须在 80 到 600 之间" }
+        require(anchors.distinctBy { it.packageName to it.layout }.size == anchors.size) {
+            "${label}同一应用和窗口布局只能保存一个拖拽起点"
+        }
+        anchors.forEach { anchor ->
+            require(packagePattern.matches(anchor.packageName)) { "${label}的应用包名无效" }
+            require(anchor.referenceWidthPx >= 2 && anchor.referenceHeightPx >= 2) {
+                "${label}起点缺少有效的参考窗口尺寸"
+            }
+            require(anchor.point.x.isFinite() && anchor.point.y.isFinite() &&
+                anchor.point.x in 0f..1f && anchor.point.y in 0f..1f) {
+                "${label}起点超出窗口范围"
+            }
+        }
+    }
+
     private fun checkPrefixes(rules: Collection<Rule>) {
         val abKeys = rules.filter { it.sendMode == SendMode.AB }.map { it.trigger.control.normalized() }.toSet()
         require(rules.none { it.sendMode != SendMode.AB && it.trigger.control.normalized() in abKeys }) {
@@ -363,6 +413,7 @@ object ConfigValidation {
                 validateKeys(action.leftKeys)
                 validateKeys(action.rightKeys)
             }
+            is OutputAction.GyroMouseDrag -> validateMouseDrag(action.anchors, action.speed, "体感鼠标")
             is OutputAction.Macro -> {
                 require(action.steps.size in 1..50 && action.steps.any { it is MacroStep.Keys }) { "宏需要至少一个键盘步骤，最多 50 步" }
                 val waits = action.steps.filterIsInstance<MacroStep.Wait>()

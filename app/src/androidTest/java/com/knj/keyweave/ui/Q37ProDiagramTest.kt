@@ -1,6 +1,7 @@
 package com.knj.keyweave.ui
 
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,13 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.HidSettings
+import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.PhysicalControl
+import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.Trigger
+import com.knj.keyweave.model.slotKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,6 +40,50 @@ import org.junit.Test
 class Q37ProDiagramTest {
     @get:Rule val compose = createComposeRule()
     private val diagram = DeviceDiagram.Q37Pro
+
+    @Test fun physicalChordOpensRightPaneAndKeepsBothKeysForNewBinding() {
+        val device = DeviceIdentity("q37", "ShanWan Q37 Pro", Transport.HID)
+        val shoulder = InputControl.Key(KeyEvent.KEYCODE_BUTTON_L1, 310)
+        val face = InputControl.Key(KeyEvent.KEYCODE_BUTTON_A, 304)
+        val settings = HidSettings(bindings = listOf(PhysicalControl(9, shoulder), PhysicalControl(5, face)))
+        val selected = mutableStateOf<String?>(null)
+        val recentInput = mutableStateOf<UiHidSignal?>(null)
+        val recentPress = mutableStateOf<UiHidSignal?>(null)
+        var binding: Trigger? = null
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(1280.dp, 800.dp))) {
+                KeyWeaveManagementTheme {
+                    MappingOverview(
+                        entries = emptyList(), devices = mapOf(device.id to device), selectedId = selected.value,
+                        ready = true, captureReady = true, capturing = false, pad = device, settings = settings,
+                        recentInput = recentInput.value, recentPress = recentPress.value,
+                        onSelect = { selected.value = it }, onCapture = {}, onBinding = { _, trigger, _ ->
+                            binding = trigger
+                        },
+                    )
+                }
+            }
+        }
+
+        val first = UiHidSignal(device.id, shoulder, down = true, repeat = false, sequence = 1)
+        val second = first.copy(key = face, sequence = 2, heldKeys = setOf(shoulder, face))
+        compose.runOnIdle {
+            recentInput.value = first
+            recentPress.value = first
+        }
+        compose.onNodeWithContentDescription("返回映射总览").assertDoesNotExist()
+
+        compose.runOnIdle {
+            recentInput.value = second.copy(down = false, sequence = 3, heldKeys = emptySet())
+            recentPress.value = second
+        }
+        val deviceBounds = compose.onNodeWithTag("q37ProDevice").getUnclippedBoundsInRoot()
+        val detail = compose.onNodeWithText("L → A").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("The chord details should appear to the right of the device", detail.left > deviceBounds.right)
+
+        compose.onNodeWithContentDescription("按下 · 添加绑定").performClick()
+        compose.runOnIdle { assertEquals(Trigger(slotKey(5), prefix = slotKey(9)), binding) }
+    }
 
     @Test fun all26TouchTargetsReturnTheirPhysicalIdsInEveryRotation() {
         val rotation = mutableStateOf(PadRotation.Normal)

@@ -555,14 +555,15 @@ internal fun HidDialog(
                                 )
                             }
                             HidPage.SLEEP -> {
+                                val directBle = device.isJoyCon2Ble
                                 val status = when {
                                     !connected -> "手柄未连接"
                                     original.joyConSleep != draft.joyConSleep -> "保存后应用休眠设置"
                                     !draft.joyConSleep.enabled -> null
-                                    state.config.paused -> "映射已暂停，恢复后重新计时"
-                                    !state.accessibilityReady -> "请启用 KeyWeave 无障碍服务"
-                                    !state.keyboardReady -> state.keyboardStatus ?: "请连接 Shizuku"
-                                    draft.mode == HidMode.USB_BUTTONS -> "请切换到蓝牙手柄输入模式"
+                                    !directBle && state.config.paused -> "映射已暂停，恢复后重新计时"
+                                    !directBle && !state.accessibilityReady -> "请启用 KeyWeave 无障碍服务"
+                                    !directBle && !state.keyboardReady -> state.keyboardStatus ?: "请连接 Shizuku"
+                                    !directBle && draft.mode == HidMode.USB_BUTTONS -> "请切换到蓝牙手柄输入模式"
                                     else -> state.joyConSleepStatus[device.id] ?: "正在检测 Joy-Con 蓝牙连接"
                                 }
                                 JoyConSleepPanel(draft.joyConSleep, status, editing) { settings ->
