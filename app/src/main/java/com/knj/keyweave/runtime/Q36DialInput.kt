@@ -49,7 +49,7 @@ internal class Q36DialInput(
     fun canSend(step: Direction, sampledAt: Long, now: Long): Boolean =
         direction == step && now - sampledAt < STEP_INTERVAL_MS
 
-    private companion object {
+    companion object {
         const val STEP_INTERVAL_MS = 110L
     }
 }

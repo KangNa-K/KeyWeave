@@ -61,18 +61,57 @@ enum class HidMode { AUTO, KEY_CODE, SCAN_CODE, USB_BUTTONS }
 enum class JoyConRumbleIntensity { LIGHT, MEDIUM, STRONG }
 
 @Serializable
+enum class JoyConRumbleMode { CRISP, CUSTOM }
+
+internal data class JoyConRumblePulse(
+    val durationMs: Int,
+    val systemAmplitude: Int,
+    val lowAmplitudeCode: Int,
+    val highAmplitudeCode: Int,
+)
+
+@Serializable
 data class JoyConRumbleSettings(
     val enabled: Boolean = true,
     val intensity: JoyConRumbleIntensity = JoyConRumbleIntensity.MEDIUM,
     val durationMs: Int = 30,
+    val mode: JoyConRumbleMode = JoyConRumbleMode.CRISP,
 ) {
     fun validate() {
         require(durationMs in MIN_DURATION_MS..MAX_DURATION_MS) { "Joy-Con 震动时长必须在 $MIN_DURATION_MS–$MAX_DURATION_MS ms 之间" }
     }
 
+    private fun durationForRepeat(intervalMs: Long): Int =
+        minOf(durationMs.toLong(), (intervalMs - REPEAT_GAP_MS).coerceAtLeast(MIN_DURATION_MS.toLong())).toInt()
+
+    internal fun pulse(first: Boolean, intervalMs: Long? = null): JoyConRumblePulse {
+        if (mode == JoyConRumbleMode.CUSTOM) {
+            val duration = intervalMs?.let(::durationForRepeat) ?: durationMs
+            return when (intensity) {
+                JoyConRumbleIntensity.LIGHT -> JoyConRumblePulse(duration, 70, 32, 32)
+                JoyConRumbleIntensity.MEDIUM -> JoyConRumblePulse(duration, 150, 64, 64)
+                JoyConRumbleIntensity.STRONG -> JoyConRumblePulse(duration, 255, 100, 100)
+            }
+        }
+        // HID codes are the nearest entries in the Joy-Con amplitude table.
+        // Both frequency bands step down to 70% of the first pulse before quantization.
+        return when (intensity) {
+            JoyConRumbleIntensity.LIGHT -> if (first) JoyConRumblePulse(16, 59, 32, 16)
+                else JoyConRumblePulse(15, 41, 23, 13)
+            JoyConRumbleIntensity.MEDIUM -> if (first) JoyConRumblePulse(18, 84, 49, 25)
+                else JoyConRumblePulse(15, 59, 32, 16)
+            JoyConRumbleIntensity.STRONG -> if (first) JoyConRumblePulse(20, 117, 64, 32)
+                else JoyConRumblePulse(16, 82, 48, 23)
+        }
+    }
+
     companion object {
         const val MIN_DURATION_MS = 15
         const val MAX_DURATION_MS = 80
+        internal const val MAX_AMPLITUDE_CODE = 100
+        internal const val MIN_PULSE_GAP_MS = 8L
+        internal const val MAX_PULSE_AGE_MS = 32L
+        private const val REPEAT_GAP_MS = 20L
     }
 }
 

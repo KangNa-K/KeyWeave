@@ -42,7 +42,6 @@ internal fun GyroSetupDialog(host: UiHost, state: UiState, menuId: String?, dism
                 connected = devices.any { it.id == device.id },
                 rumbleAvailable = rumbleStatus?.available == true,
                 rumbleStatus = rumbleStatus?.message,
-                onTestRumble = host::testJoyConRumble,
                 dismiss = dismiss,
                 initialGyroMenuId = menuId,
                 initiallyShowGyro = true,

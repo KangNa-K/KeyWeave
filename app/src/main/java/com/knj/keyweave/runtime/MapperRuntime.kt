@@ -1,6 +1,9 @@
 package com.knj.keyweave.runtime
 
 import com.knj.keyweave.bridge.InputProbe
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_FAILED
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SENT
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SHARED
 import com.knj.keyweave.bridge.modifierMask
 import com.knj.keyweave.model.isMicro
 import com.knj.keyweave.model.JoyConDirections
@@ -31,6 +34,7 @@ import com.knj.keyweave.ui.UiHidSignal
 import com.knj.keyweave.ui.PadRotation
 import com.knj.keyweave.ui.padDiagram
 import com.knj.keyweave.ui.padRotation
+import com.knj.keyweave.ui.shortcutLabel
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
@@ -163,6 +167,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val action: OutputAction.Q36MotionDial,
         val target: WindowTarget,
         val diagnosticId: Long?,
+        val feedbackLabel: String?,
+        val feedback: JoyConPulse?,
         val motion: Q36DialInput,
         val bridgeTap: Boolean,
         val trigger: JoyConTrigger?,
@@ -307,32 +313,16 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     private data class LearnRequest(val filter: String?, val probe: Boolean, val raw: Boolean, val result: CompletableDeferred<UiLearnedInput>)
-    private inner class JoyConPulse(private val entry: HidDevices.Entry, private var confirmed: Boolean) {
-        private var started = false
-
-        fun start() {
-            if (started) return
-            started = true
-            triggerIfReady()
-        }
-
-        fun confirm() {
-            if (confirmed) return
-            confirmed = true
-            triggerIfReady()
-        }
-
-        private fun triggerIfReady() {
-            if (started && confirmed && entry in hid.entries.value && hid.permitted(entry)) {
-                joyConFeedback.trigger(entry.identity.id)
-            }
-        }
-    }
-
-    private fun joyConPulse(input: RuleRouter.Input, confirmed: Boolean = true): JoyConPulse? =
+    private fun joyConPulse(input: RuleRouter.Input): JoyConPulse? =
         hid.entries.value.firstOrNull {
             HidDevices.connection(it.runtimeId) == input.connection && it.identity.joyConLayout() != null
-        }?.let { JoyConPulse(it, confirmed) }
+        }?.let { entry ->
+            JoyConPulse { first, intervalMs ->
+                if (entry in hid.entries.value && hid.permitted(entry)) {
+                    joyConFeedback.trigger(entry.identity.id, first, intervalMs)
+                }
+            }
+        }
 
     private data class Execution(
         val id: Long,
@@ -369,7 +359,6 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val device: DeviceIdentity,
         val diagnosticId: Long?,
         val expiresAt: Long,
-        val pressedFeedback: JoyConPulse?,
         var job: Job? = null,
     )
 
@@ -1489,13 +1478,13 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             padRotation(device) ?: PadRotation.Normal, action.axis)
         val stamp = router.pressedStamp(control)
         val trigger = stickPresses[entry]?.values?.firstOrNull { it.stamp == stamp }?.trigger
-        val hold = MotionDialHold(control, action, target, diagnosticId, input,
+        val hold = MotionDialHold(control, action, target, diagnosticId, feedbackLabel, feedback, input,
             bridgeTap = q36 == null && Build.VERSION.SDK_INT >= 34, trigger = trigger)
         motionDials[entry] = hold
         updateDiagnostic(diagnosticId, "沿${action.axis.selectorLabel}方向倾斜手柄")
         if (q36 != null) {
             q36.motionSample?.let { (x, y) -> input.sample(x, y) }
-            if (hasFocus(target)) showActionFeedback(target.packageName, "体感旋钮", feedbackLabel)
+            if (hasFocus(target)) showMotionDialFeedback(hold)
             return
         }
 
@@ -1512,7 +1501,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                 if (hold.active && frame.isFresh(System.nanoTime(), SystemClock.elapsedRealtimeNanos())) {
                     if (!receivedSample && hasFocus(target)) {
                         receivedSample = true
-                        showActionFeedback(target.packageName, "体感旋钮", feedbackLabel)
+                        showMotionDialFeedback(hold)
                     }
                     motion.tilt(x, y, z, timestamp)?.let { (roll, pitch) ->
                         val (horizontal, vertical) = rotateGyroPadVector(device, roll, pitch)
@@ -1527,10 +1516,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                     gyroFailure(device, message)
                 }
             })
-        if (hold.active) {
-            hold.reader = reader
-            feedback?.start()
-        } else reader.close()
+        if (hold.active) hold.reader = reader else reader.close()
     }
 
     private fun stepMotionDial(entry: HidDevices.Entry, hold: MotionDialHold) {
@@ -1560,13 +1546,24 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val owner = ++sequence
         hold.step = scope.launch {
             val sent = serialActions.withLock {
-                keyTap(keys, hold.target, owner, bridgeTap = hold.bridgeTap, trigger = hold.trigger) {
+                keyTap(keys, hold.target, owner, bridgeTap = hold.bridgeTap, trigger = hold.trigger, onPressed = {
+                    if (hold.active && hold.target.sameWindow(focus.value)) {
+                        hold.feedback?.step(Q36DialInput.STEP_INTERVAL_MS)
+                    }
+                }) {
                     hold.active && hold.motion.canSend(direction, sampledAt, SystemClock.uptimeMillis())
                 }
             }
             updateDiagnostic(hold.diagnosticId, sent.label())
+            if (sent && hold.active && hold.target.sameWindow(focus.value)) {
+                showMotionDialFeedback(hold, keys)
+            }
             Log.d("KeyWeaveGyro", "motion dial direction=$direction sent=$sent")
         }
+    }
+
+    private fun showMotionDialFeedback(hold: MotionDialHold, keys: List<Int>? = null) {
+        showActionFeedback(hold.target.packageName, "体感旋钮", hold.feedbackLabel, shortcut = keys?.shortcutLabel())
     }
 
     private fun stopMotionDial(entry: HidDevices.Entry) {
@@ -2268,9 +2265,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                 if (decision.doubleStartedOnDown) {
                     activeGestures[input] = press
                     press.doubleStartedOnDown = true
-                    press.pressedFeedback = joyConPulse(input, confirmed = false)
                     press.activeExecution = startGestureAction(
-                        input, doubleRule, target, diagnosticId, device = device, feedback = press.pressedFeedback,
+                        input, doubleRule, target, diagnosticId, device = device,
                     )
                 }
             }
@@ -2281,7 +2277,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             val singleRule = checkNotNull(single)
             gestureOutput.onPress(input.connection, singleRule, false)?.let { action ->
                 press.singleStartedOnDown = true
-                press.pressedFeedback = joyConPulse(input, confirmed = double == null && !hasLongPress)
+                press.pressedFeedback = joyConPulse(input)
                 press.activeExecution = startAction(input, action, target, diagnosticId,
                     telemetry = ActionTelemetry(device, input.control, "单击", singleRule, target.packageName),
                     feedback = press.pressedFeedback)
@@ -2306,10 +2302,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private fun finishGesture(press: ActiveGesture) {
         if (press.longPressTriggered) return
         if (press.doubleCandidate) {
-            if (press.doubleStartedOnDown) {
-                press.pressedFeedback?.takeIf { hasFocus(press.target) }?.confirm()
-                return
-            }
+            if (press.doubleStartedOnDown) return
             press.rules[TriggerGesture.DOUBLE]?.let {
                 if (hasFocus(press.target)) startGestureAction(press.key.input, it, press.target, press.diagnosticId,
                     device = press.device)
@@ -2326,7 +2319,6 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         }
         if (double == null) {
             if (press.singleStartedOnDown) {
-                press.pressedFeedback?.takeIf { hasFocus(press.target) }?.confirm()
                 if (single?.sendMode == SendMode.AB && hasFocus(press.target)) {
                     startGestureAction(press.key.input, single, press.target, press.diagnosticId,
                         device = press.device, feedback = press.pressedFeedback)
@@ -2349,7 +2341,6 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             device = press.device,
             diagnosticId = press.diagnosticId,
             expiresAt = SystemClock.uptimeMillis() + interval,
-            pressedFeedback = press.pressedFeedback,
         )
         pendingTaps[press.key] = pending
         pending.job = scope.launch {
@@ -2361,10 +2352,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     private fun dispatchSingle(pending: PendingTap) {
-        if (pending.singleAlreadyExecuted) {
-            pending.pressedFeedback?.takeIf { hasFocus(pending.target) }?.confirm()
-            return
-        }
+        if (pending.singleAlreadyExecuted) return
         val single = pending.single ?: return updateDiagnostic(pending.diagnosticId, "未触发双击")
         if (hasFocus(pending.target)) {
             val feedback = joyConPulse(pending.input)
@@ -2513,7 +2501,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (target.overlaySession == 0 && action is OutputAction.KeyStroke) {
             return keyboardWrites.withLock {
                 rotaryQueue.remove(job)
-                withKeys(action.keys, target, owner, receivedAt) { delay(4) }.label()
+                withKeys(action.keys, target, owner, receivedAt, onPressed = { execution.feedback?.start() }) {
+                    delay(4)
+                }.label()
             }
         }
         rotaryQueue.remove(job)
@@ -2526,13 +2516,15 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         if (target.overlaySession != 0 && action !is OutputAction.OpenMenu) {
             val stroke = action as? OutputAction.KeyStroke ?: return "悬浮窗仅支持 PockRef 软件动作"
             val source = stroke.source?.takeIf { it.appId == "pockref" } ?: return "请选择 PockRef 软件动作"
-            execution.feedback?.start()
             var result = pockRef.execute(target.overlaySession, source.actionId)
-            if (stroke.mode == KeyMode.REPEAT && !waitForRelease(execution, stroke.holdDelayMs)) {
-                while (result == PockRefLink.EXECUTED && hasFocus(target) && !execution.released.isCompleted) {
-                    result = pockRef.execute(target.overlaySession, source.actionId)
-                    if (waitForRelease(execution, stroke.intervalMs)) break
-                }
+            if (result != PockRefLink.EXECUTED) return result
+            execution.feedback?.start()
+            if (stroke.mode != KeyMode.REPEAT || waitForRelease(execution, stroke.holdDelayMs)) return result
+            while (hasFocus(target) && !execution.released.isCompleted) {
+                result = pockRef.execute(target.overlaySession, source.actionId)
+                if (result != PockRefLink.EXECUTED) break
+                execution.feedback?.step(stroke.intervalMs)
+                if (waitForRelease(execution, stroke.intervalMs)) break
             }
             return result
         }
@@ -2545,8 +2537,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             is OutputAction.System -> {
                 val availableActions = endpoint.systemActions.mapTo(mutableSetOf()) { it.id }
                 val result = executeSystemAction(action.action, Build.VERSION.SDK_INT, availableActions) { actionId ->
-                    execution.feedback?.start()
-                    endpoint.performGlobalAction(actionId)
+                    endpoint.performGlobalAction(actionId).also { if (it) execution.feedback?.start() }
                 }
                 when (result) {
                     SystemActionExecution.Executed -> "已执行系统动作"
@@ -2558,24 +2549,26 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             }
             is OutputAction.Touch -> {
                 val variant = touchVariant(action, target) ?: return "未录制当前布局"
-                execution.feedback?.start()
-                playTouch(endpoint, variant).label()
+                playTouch(endpoint, variant, execution.feedback).label()
             }
             is OutputAction.KeyStroke -> {
-                execution.feedback?.start()
                 when (action.mode) {
-                    KeyMode.TAP -> keyTap(action.keys, target, owner).label()
-                    KeyMode.HOLD -> withKeys(action.keys, target, owner, held = execution.released::await).label()
+                    KeyMode.TAP -> keyTap(action.keys, target, owner, onPressed = { execution.feedback?.start() }).label()
+                    KeyMode.HOLD -> withKeys(action.keys, target, owner, onPressed = { execution.feedback?.start() }) {
+                        execution.released.await()
+                    }.label()
                     KeyMode.REPEAT -> repeatKeys(action, target, owner, execution).label()
                     KeyMode.KEYBOARD -> keyboardKeys(action.keys, target, owner, execution).label()
                 }
             }
             is OutputAction.Macro -> {
-                execution.feedback?.start()
                 for (step in action.steps) {
                     if (!hasFocus(target)) return "目标应用焦点已改变"
                     when (step) {
-                        is MacroStep.Keys -> if (!keyTap(step.keys, target, owner)) return "键盘宏输出失败"
+                        is MacroStep.Keys -> {
+                            val sent = keyTap(step.keys, target, owner, onPressed = { execution.feedback?.start() })
+                            if (!sent) return "键盘宏输出失败"
+                        }
                         is MacroStep.Wait -> delay(step.millis)
                     }
                 }
@@ -2585,11 +2578,15 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     private suspend fun repeatKeys(action: OutputAction.KeyStroke, target: WindowTarget, owner: Long, run: Execution): Boolean {
-        if (!keyTap(action.keys, target, owner)) return false
+        if (!keyTap(action.keys, target, owner, onPressed = { run.feedback?.start() })) return false
         if (waitForRelease(run, action.holdDelayMs)) return true
-        do {
-            if (!keyTap(action.keys, target, owner)) return false
-        } while (!waitForRelease(run, action.intervalMs))
+        while (!run.released.isCompleted) {
+            val sent = keyTap(action.keys, target, owner, onPressed = { run.feedback?.step(action.intervalMs) }) {
+                !run.released.isCompleted
+            }
+            if (!sent) return run.released.isCompleted
+            if (waitForRelease(run, action.intervalMs)) break
+        }
         return true
     }
 
@@ -2598,12 +2595,13 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     ): Boolean {
         awaitKeyboardRelease(keys, run)
         var repeatSucceeded = true
-        return withKeys(keys, target, owner, held = {
+        return withKeys(keys, target, owner, onPressed = { run.feedback?.start() }, held = {
             if (keys.all { modifierMask(it) != 0 }) {
                 run.released.await()
                 return@withKeys
             }
             var repeatCount = 0
+            val intervalMs = ViewConfiguration.getKeyRepeatDelay().toLong()
             if (waitForRelease(run, ViewConfiguration.getKeyRepeatTimeout().toLong())) return@withKeys
             while (!run.released.isCompleted) {
                 repeatCount += 1
@@ -2612,13 +2610,18 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                     repeatSucceeded = false
                     return@withKeys
                 }
-                if (!withContext(Dispatchers.IO) {
-                        runCatching { remote.repeat(owner, repeatCount, repeatFlags) }.getOrDefault(false)
-                    }) {
-                    repeatSucceeded = false
-                    return@withKeys
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { remote.repeat(owner, repeatCount, repeatFlags) }.getOrDefault(KEY_OUTPUT_FAILED)
                 }
-                if (waitForRelease(run, ViewConfiguration.getKeyRepeatDelay().toLong())) return@withKeys
+                when (result) {
+                    KEY_OUTPUT_SENT -> run.feedback?.step(intervalMs)
+                    KEY_OUTPUT_SHARED -> Unit
+                    else -> {
+                        repeatSucceeded = false
+                        return@withKeys
+                    }
+                }
+                if (waitForRelease(run, intervalMs)) return@withKeys
             }
         }) && repeatSucceeded
     }
@@ -2645,21 +2648,26 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         owner: Long,
         bridgeTap: Boolean = false,
         trigger: JoyConTrigger? = null,
+        onPressed: () -> Unit = {},
         valid: () -> Boolean = { true },
     ): Boolean = keyboardWrites.withLock {
         if (!valid()) return@withLock false
-        if (!bridgeTap) return@withLock withKeys(keys, target, owner, valid = valid) { delay(18) }
+        if (!bridgeTap) return@withLock withKeys(keys, target, owner, valid = valid, onPressed = onPressed) {
+            delay(18)
+        }
         if (!hasFocus(target)) return@withLock false
         val remote = bridge.lease() ?: return@withLock false
-        withContext(Dispatchers.IO) {
-            if (!valid()) return@withContext false
+        val result = withContext(Dispatchers.IO) {
+            if (!valid()) return@withContext KEY_OUTPUT_FAILED
             runCatching {
                 remote.tap(
                     owner, keys.toIntArray(), target.uid ?: -1,
                     trigger?.probe, trigger?.edge?.slot ?: 0, trigger?.edge?.timestampNanos ?: 0L,
                 )
-            }.getOrDefault(false)
+            }.getOrDefault(KEY_OUTPUT_FAILED)
         }
+        if (result == KEY_OUTPUT_SENT) onPressed()
+        result == KEY_OUTPUT_SENT || result == KEY_OUTPUT_SHARED
     }
 
     private suspend fun withKeys(
@@ -2668,6 +2676,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         owner: Long,
         rotaryAt: Long? = null,
         valid: () -> Boolean = { true },
+        onPressed: () -> Unit = {},
         held: suspend () -> Unit,
     ): Boolean {
         if (!hasFocus(target)) return false
@@ -2675,11 +2684,14 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         val success: Boolean
         val released: Boolean
         try {
-            success = withContext(Dispatchers.IO) {
-                if (rotaryAt != null && RotaryQueue.expired(rotaryAt, SystemClock.uptimeMillis())) return@withContext false
-                if (!valid()) return@withContext false
-                runCatching { remote.press(owner, keys.toIntArray(), target.uid ?: -1) }.getOrDefault(false)
+            val result = withContext(Dispatchers.IO) {
+                if (rotaryAt != null && RotaryQueue.expired(rotaryAt, SystemClock.uptimeMillis()) || !valid()) {
+                    return@withContext KEY_OUTPUT_FAILED
+                }
+                runCatching { remote.press(owner, keys.toIntArray(), target.uid ?: -1) }.getOrDefault(KEY_OUTPUT_FAILED)
             }
+            success = result == KEY_OUTPUT_SENT || result == KEY_OUTPUT_SHARED
+            if (result == KEY_OUTPUT_SENT) onPressed()
             if (success) held()
         } finally {
             released = withContext(NonCancellable) {
@@ -2700,12 +2712,15 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private fun touchVariant(action: OutputAction.Touch, target: WindowTarget?): TouchVariant? =
         action.variants.firstOrNull { it.enabled && it.packageName == target?.packageName && it.layout == target.layout }
 
-    private suspend fun playTouch(endpoint: MapperAccessibilityService, variant: TouchVariant): TouchReplayer.Result =
+    private suspend fun playTouch(
+        endpoint: MapperAccessibilityService, variant: TouchVariant, feedback: JoyConPulse? = null,
+    ): TouchReplayer.Result =
         suspendCancellableCoroutine { continuation ->
-            endpoint.replayer.play(variant) {
+            val dispatched = endpoint.replayer.play(variant) {
                 refreshPlanBar()
                 if (continuation.isActive) continuation.resume(it)
             }
+            if (dispatched) feedback?.start()
             refreshPlanBar()
             continuation.invokeOnCancellation {
                 scope.launch {

@@ -2,6 +2,7 @@ package com.knj.keyweave.bridge
 
 import android.view.InputDevice
 import android.view.KeyEvent
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SENT
 import com.knj.keyweave.bridge.service.toAndroidKeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,11 +43,11 @@ class KeyboardEventInjectionTest {
                 true
             },
         )
-        assertTrue(state.press(1, intArrayOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_BACK), 12))
+        assertEquals(KEY_OUTPUT_SENT, state.press(1, intArrayOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_BACK), 12))
         now = 2_550L
-        assertTrue(state.repeat(1, 1, KeyEvent.FLAG_LONG_PRESS))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(1, 1, KeyEvent.FLAG_LONG_PRESS))
         now = 2_600L
-        assertTrue(state.repeat(1, 2, 0))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(1, 2, 0))
         now = 2_650L
         assertTrue(state.release(1, sendKeyUps = true))
 

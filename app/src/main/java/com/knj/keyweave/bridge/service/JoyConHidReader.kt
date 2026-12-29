@@ -6,7 +6,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import com.knj.keyweave.model.HidDiagram
-import com.knj.keyweave.model.JoyConRumbleIntensity
+import com.knj.keyweave.model.JoyConRumbleSettings.Companion.MAX_PULSE_AGE_MS
+import com.knj.keyweave.model.JoyConRumbleSettings.Companion.MIN_PULSE_GAP_MS
 import com.knj.keyweave.model.joyConControls
 import java.io.Closeable
 import java.io.File
@@ -82,7 +83,6 @@ internal class JoyConHidReader private constructor(
 ) {
     companion object {
         private const val ENABLE_RUMBLE: Byte = 0x48
-        private const val MIN_PULSE_INTERVAL_MS = 60L
         private val active = mutableMapOf<String, JoyConHidReader>()
         private val nodeName = Regex("hidraw[0-9]+")
         private val stopTimer = ScheduledThreadPoolExecutor(1) { task ->
@@ -181,7 +181,7 @@ internal class JoyConHidReader private constructor(
     private var rumbleData = neutral
     private var stopTask: ScheduledFuture<*>? = null
     private var pulseGeneration = 0L
-    private var lastPulseAt = -MIN_PULSE_INTERVAL_MS
+    private var nextPulseAtMs = 0L
 
     @Synchronized
     private fun writeReport(id: Byte? = null, value: Byte = 0): Boolean {
@@ -257,15 +257,14 @@ internal class JoyConHidReader private constructor(
             return "Joy-Con 未确认启用震动"
         }
 
-        fun pulse(intensity: JoyConRumbleIntensity, durationMs: Int, requestedAtMs: Long): Boolean =
+        fun pulse(lowAmplitudeCode: Int, highAmplitudeCode: Int, durationMs: Int, requestedAtMs: Long): Boolean =
             synchronized(this@JoyConHidReader) {
                 if (!ready || closed || !available) return false
                 val now = SystemClock.elapsedRealtime()
-                if (requestedAtMs !in (now - MIN_PULSE_INTERVAL_MS)..now ||
-                    now - lastPulseAt < MIN_PULSE_INTERVAL_MS || rumbleData !== neutral
+                if (requestedAtMs !in (now - MAX_PULSE_AGE_MS)..now ||
+                    now < nextPulseAtMs || rumbleData !== neutral
                 ) return true
-                lastPulseAt = now
-                rumbleData = joyConRumbleData(right, intensity)
+                rumbleData = joyConRumbleData(right, lowAmplitudeCode, highAmplitudeCode)
                 if (!runCatching { writeReport() }.getOrDefault(false)) {
                     stopMotor()
                     failure = "Joy-Con 震动报告写入失败"
@@ -300,8 +299,10 @@ internal class JoyConHidReader private constructor(
         stopTask = null
         if (rumbleData === neutral) return true
         rumbleData = neutral
-        if (runCatching { writeReport() }.getOrDefault(false)) return true
-        return runCatching { writeReport() }.getOrDefault(false)
+        val stopped = runCatching { writeReport() }.getOrDefault(false) ||
+            runCatching { writeReport() }.getOrDefault(false)
+        nextPulseAtMs = SystemClock.elapsedRealtime() + MIN_PULSE_GAP_MS
+        return stopped
     }
 
     private enum class SetupCommand(val id: Byte, val value: Byte, val action: String) {
@@ -459,12 +460,13 @@ internal class JoyConGyroReports {
     }
 }
 
-internal fun joyConRumbleData(right: Boolean, intensity: JoyConRumbleIntensity): ByteArray {
-    val motor = when (intensity) {
-        JoyConRumbleIntensity.LIGHT -> byteArrayOf(0, 0x41, 0x40, 0x50)
-        JoyConRumbleIntensity.MEDIUM -> byteArrayOf(0, 0x81.toByte(), 0x40, 0x60)
-        JoyConRumbleIntensity.STRONG -> byteArrayOf(0, 0xc9.toByte(), 0x40, 0x72)
-    }
+internal fun joyConRumbleData(right: Boolean, lowAmplitudeCode: Int, highAmplitudeCode: Int): ByteArray {
+    // At 320/160 Hz the frequency fields are 0x0001 and 0x40 respectively.
+    // Odd low-band amplitudes set the top bit of the low-frequency byte.
+    val motor = byteArrayOf(
+        0, (1 + 2 * highAmplitudeCode).toByte(),
+        (0x40 or ((lowAmplitudeCode and 1) shl 7)).toByte(), (0x40 + lowAmplitudeCode / 2).toByte(),
+    )
     val neutralMotor = byteArrayOf(0, 1, 64, 64)
     return if (right) neutralMotor + motor else motor + neutralMotor
 }

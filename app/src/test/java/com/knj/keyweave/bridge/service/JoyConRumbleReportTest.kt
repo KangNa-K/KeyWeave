@@ -1,6 +1,8 @@
 package com.knj.keyweave.bridge.service
 
 import com.knj.keyweave.model.JoyConRumbleIntensity
+import com.knj.keyweave.model.JoyConRumbleMode
+import com.knj.keyweave.model.JoyConRumbleSettings
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -15,14 +17,28 @@ class JoyConRumbleReportTest {
             bytes(0x00, 0xc9, 0x40, 0x72),
         )
         for ((level, motor) in JoyConRumbleIntensity.entries.zip(motors)) {
-            assertArrayEquals(neutral + motor, joyConRumbleData(true, level))
-            assertArrayEquals(motor + neutral, joyConRumbleData(false, level))
+            val custom = JoyConRumbleSettings(intensity = level, mode = JoyConRumbleMode.CUSTOM).pulse(first = true)
+            assertArrayEquals(neutral + motor, joyConRumbleData(true, custom.lowAmplitudeCode, custom.highAmplitudeCode))
+            assertArrayEquals(motor + neutral, joyConRumbleData(false, custom.lowAmplitudeCode, custom.highAmplitudeCode))
         }
     }
 
     @Test
+    fun crispPulseEncodesIndependentBandsAndKeepsTheOtherMotorNeutral() {
+        val neutral = bytes(0x00, 0x01, 0x40, 0x40)
+        val settings = JoyConRumbleSettings()
+        val first = settings.pulse(first = true)
+        val tick = settings.pulse(first = false)
+        // The first low-band code is odd, so its amplitude uses bit 7 in byte 2.
+        assertArrayEquals(bytes(0x00, 0x33, 0xc0, 0x58) + neutral,
+            joyConRumbleData(false, first.lowAmplitudeCode, first.highAmplitudeCode))
+        assertArrayEquals(neutral + bytes(0x00, 0x21, 0x40, 0x50),
+            joyConRumbleData(true, tick.lowAmplitudeCode, tick.highAmplitudeCode))
+    }
+
+    @Test
     fun imuCommandCarriesSameMotorDataAsPulseAndCounterWraps() {
-        val motors = joyConRumbleData(true, JoyConRumbleIntensity.MEDIUM)
+        val motors = joyConRumbleData(true, 49, 25)
         val pulse = joyConOutputReport(15, motors, null, 0)
         val imuCommand = joyConOutputReport(16, motors, 0x40, 1)
         assertEquals(49, pulse.size)

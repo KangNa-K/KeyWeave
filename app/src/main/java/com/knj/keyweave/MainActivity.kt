@@ -236,8 +236,10 @@ class MainActivity : ComponentActivity(), UiHost {
 
     override fun reconnectUsb(deviceId: String) = runtime.reconnectUsb(deviceId)
 
-    override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) =
-        runtime.joyConFeedback.test(device, settings)
+    override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings, repeat: Boolean) =
+        runtime.joyConFeedback.test(device, settings, repeat)
+
+    override fun cancelJoyConRumbleTest(device: DeviceIdentity) = runtime.joyConFeedback.cancelTest(device)
 
     override fun observeHid(device: DeviceIdentity, source: String, update: (String) -> Unit): java.io.Closeable {
         check(runtime.hid.entries.value.singleOrNull { it.identity == device } != null) { "请仅连接一台相同标识的设备" }

@@ -1,6 +1,9 @@
 package com.knj.keyweave.bridge
 
 import android.view.KeyEvent
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_FAILED
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SENT
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SHARED
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -25,13 +28,13 @@ class KeyboardKeyStateTest {
 
     @Test
     fun keyboardHoldSendsOneDownRepeatedDownsWithIncreasingCountAndOneUp() {
-        assertTrue(state.press(7, intArrayOf(KeyEvent.KEYCODE_A), 42))
+        assertEquals(KEY_OUTPUT_SENT, state.press(7, intArrayOf(KeyEvent.KEYCODE_A), 42))
         now = 1_500L
-        assertTrue(state.repeat(7, 1, KeyEvent.FLAG_LONG_PRESS))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(7, 1, KeyEvent.FLAG_LONG_PRESS))
         now = 1_550L
-        assertTrue(state.repeat(7, 2, 0))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(7, 2, 0))
         now = 1_600L
-        assertTrue(state.repeat(7, 3, 0))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(7, 3, 0))
         now = 1_650L
         assertTrue(state.release(7, sendKeyUps = true))
 
@@ -55,10 +58,10 @@ class KeyboardKeyStateTest {
 
     @Test
     fun chordKeepsModifiersDownAndRepeatsOnlyLastOrdinaryKey() {
-        assertTrue(state.press(1, intArrayOf(KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_CTRL_LEFT), 9))
+        assertEquals(KEY_OUTPUT_SENT, state.press(1, intArrayOf(KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_CTRL_LEFT), 9))
         now = 1_600L
-        assertTrue(state.repeat(1, 1, KeyEvent.FLAG_LONG_PRESS))
-        assertTrue(state.repeat(1, 2, 0))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(1, 1, KeyEvent.FLAG_LONG_PRESS))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(1, 2, 0))
         now = 1_700L
         assertTrue(state.release(1, sendKeyUps = true))
 
@@ -87,8 +90,8 @@ class KeyboardKeyStateTest {
         modifiers.forEachIndexed { index, modifier ->
             events.clear()
             val owner = index.toLong() + 1
-            assertTrue(state.press(owner, intArrayOf(modifier), 3))
-            assertFalse(state.repeat(owner, 1, KeyEvent.FLAG_LONG_PRESS))
+            assertEquals(KEY_OUTPUT_SENT, state.press(owner, intArrayOf(modifier), 3))
+            assertEquals(KEY_OUTPUT_FAILED, state.repeat(owner, 1, KeyEvent.FLAG_LONG_PRESS))
             assertEquals(1, events.size)
             assertTrue(state.release(owner, sendKeyUps = true))
             assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), events.map { it.first.action })
@@ -99,7 +102,7 @@ class KeyboardKeyStateTest {
     fun repeatedTapCyclesPreserveEveryDownAndUp() {
         repeat(10) { index ->
             val owner = index.toLong() + 100
-            assertTrue(state.press(owner, intArrayOf(KeyEvent.KEYCODE_BACK), 5))
+            assertEquals(KEY_OUTPUT_SENT, state.press(owner, intArrayOf(KeyEvent.KEYCODE_BACK), 5))
             assertTrue(state.release(owner, sendKeyUps = true))
         }
         assertEquals(20, events.size)
@@ -133,8 +136,8 @@ class KeyboardKeyStateTest {
 
     @Test
     fun overlappingHoldsShareTheKeyUntilTheLastOwnerReleases() {
-        assertTrue(state.press(1, intArrayOf(KeyEvent.KEYCODE_ALT_LEFT), 8))
-        assertTrue(state.press(2, intArrayOf(KeyEvent.KEYCODE_ALT_LEFT), 8))
+        assertEquals(KEY_OUTPUT_SENT, state.press(1, intArrayOf(KeyEvent.KEYCODE_ALT_LEFT), 8))
+        assertEquals(KEY_OUTPUT_SHARED, state.press(2, intArrayOf(KeyEvent.KEYCODE_ALT_LEFT), 8))
         assertEquals(1, events.size)
         assertTrue(state.release(1, sendKeyUps = true))
         assertEquals(1, events.size)
@@ -146,16 +149,17 @@ class KeyboardKeyStateTest {
 
     @Test
     fun sharedKeyHasOneRepeatStreamAndContinuesAfterRepeatOwnerReleases() {
-        assertTrue(state.press(1, intArrayOf(KeyEvent.KEYCODE_Z), 8))
-        assertTrue(state.press(2, intArrayOf(KeyEvent.KEYCODE_Z), 8))
+        assertEquals(KEY_OUTPUT_SENT, state.press(1, intArrayOf(KeyEvent.KEYCODE_Z), 8))
+        assertEquals(KEY_OUTPUT_SHARED, state.press(2, intArrayOf(KeyEvent.KEYCODE_Z), 8))
 
         now = 1_500L
-        assertTrue(state.repeat(1, 1, KeyEvent.FLAG_LONG_PRESS))
-        assertTrue(state.repeat(2, 1, KeyEvent.FLAG_LONG_PRESS))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(1, 1, KeyEvent.FLAG_LONG_PRESS))
+        assertEquals(KEY_OUTPUT_SHARED, state.repeat(2, 1, KeyEvent.FLAG_LONG_PRESS))
+        assertEquals(2, events.size)
         assertTrue(state.release(1, sendKeyUps = true))
 
         now = 1_600L
-        assertTrue(state.repeat(2, 1, KeyEvent.FLAG_LONG_PRESS))
+        assertEquals(KEY_OUTPUT_SENT, state.repeat(2, 1, KeyEvent.FLAG_LONG_PRESS))
         assertTrue(state.release(2, sendKeyUps = true))
 
         val downs = events.map { it.first }.filter { it.action == KeyEvent.ACTION_DOWN }
@@ -166,28 +170,39 @@ class KeyboardKeyStateTest {
     }
 
     @Test
+    fun sharedTapReportsNoOutputAndLeavesTheOriginalOwnerHoldingTheKey() {
+        val key = KeyEvent.KEYCODE_Z
+        assertEquals(KEY_OUTPUT_SENT, state.press(1, intArrayOf(key), 8))
+        assertEquals(KEY_OUTPUT_SHARED, state.tap(2, intArrayOf(key), 8) {})
+        assertEquals(listOf(KeyEvent.ACTION_DOWN), events.map { it.first.action })
+        assertTrue(state.isHeld(key))
+        assertTrue(state.release(1, sendKeyUps = true))
+        assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), events.map { it.first.action })
+    }
+
+    @Test
     fun failedPressReleasesAlreadyAppliedKeysAndCanBeRetried() {
         failInjectionAt = 2
-        assertFalse(state.press(1, intArrayOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_Z), 4))
+        assertEquals(KEY_OUTPUT_FAILED, state.press(1, intArrayOf(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_Z), 4))
         assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), events.map { it.first.action })
         assertFalse(state.isHeld(KeyEvent.KEYCODE_CTRL_LEFT))
-        assertFalse(state.repeat(1, 1, 0))
+        assertEquals(KEY_OUTPUT_FAILED, state.repeat(1, 1, 0))
 
         failInjectionAt = null
         events.clear()
-        assertTrue(state.press(1, intArrayOf(KeyEvent.KEYCODE_Z), 4))
+        assertEquals(KEY_OUTPUT_SENT, state.press(1, intArrayOf(KeyEvent.KEYCODE_Z), 4))
         assertTrue(state.release(1, sendKeyUps = true))
         assertEquals(2, events.size)
     }
 
     @Test
     fun releaseWithoutKeyUpsStillClearsHeldAndOwnerState() {
-        assertTrue(state.press(1, intArrayOf(KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_A), 6))
+        assertEquals(KEY_OUTPUT_SENT, state.press(1, intArrayOf(KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_A), 6))
         assertTrue(state.release(1, sendKeyUps = false))
         assertEquals(2, events.size)
         assertFalse(state.isHeld(KeyEvent.KEYCODE_SHIFT_LEFT))
         assertFalse(state.isHeld(KeyEvent.KEYCODE_A))
-        assertFalse(state.repeat(1, 1, 0))
+        assertEquals(KEY_OUTPUT_FAILED, state.repeat(1, 1, 0))
         assertTrue(state.release(1, sendKeyUps = true))
     }
 }

@@ -7,7 +7,6 @@ import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.isMicro
 import com.knj.keyweave.model.JoyConDirections
 import com.knj.keyweave.model.JoyConEdge
-import com.knj.keyweave.model.JoyConRumbleIntensity
 import com.knj.keyweave.model.isLeftJoyCon
 import com.knj.keyweave.model.isRightJoyCon
 import com.knj.keyweave.model.joyConLayout
@@ -344,8 +343,8 @@ internal class ShellInputProbe(
     fun isJoyConHeld(slot: Int, pressedAtNanos: Long): Boolean =
         !closed && joyConPresses[slot] == pressedAtNanos
 
-    fun pulseRumble(level: JoyConRumbleIntensity, durationMs: Int, requestedAtMs: Long): Boolean =
-        !closed && rumble?.pulse(level, durationMs, requestedAtMs) == true
+    fun pulseRumble(lowAmplitudeCode: Int, highAmplitudeCode: Int, durationMs: Int, requestedAtMs: Long): Boolean =
+        !closed && rumble?.pulse(lowAmplitudeCode, highAmplitudeCode, durationMs, requestedAtMs) == true
 
     fun cancelRumble() {
         rumble?.cancel()

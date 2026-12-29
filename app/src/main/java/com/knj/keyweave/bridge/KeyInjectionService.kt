@@ -6,8 +6,8 @@ import android.os.SystemClock
 import com.knj.keyweave.bridge.service.ReflectionInputEventGateway
 import com.knj.keyweave.bridge.service.ShellInputProbe
 import com.knj.keyweave.bridge.service.ShellStylusReader
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_FAILED
 import com.knj.keyweave.model.DeviceIdentity
-import com.knj.keyweave.model.JoyConRumbleIntensity
 import com.knj.keyweave.model.JoyConRumbleSettings
 import com.knj.keyweave.model.Transport
 
@@ -114,13 +114,16 @@ class KeyInjectionService : IKeyInjection.Stub() {
 
     @Synchronized
     override fun pulseJoyCon(
-        client: IBinder, listener: IInputProbeListener, intensity: Int, durationMs: Int, requestedAtMs: Long,
+        client: IBinder, listener: IInputProbeListener, lowAmplitudeCode: Int, highAmplitudeCode: Int,
+        durationMs: Int, requestedAtMs: Long,
     ): Boolean {
         if (client != this.client || !client.isBinderAlive ||
+            lowAmplitudeCode !in 0..JoyConRumbleSettings.MAX_AMPLITUDE_CODE ||
+            highAmplitudeCode !in 0..JoyConRumbleSettings.MAX_AMPLITUDE_CODE ||
             durationMs !in JoyConRumbleSettings.MIN_DURATION_MS..JoyConRumbleSettings.MAX_DURATION_MS
         ) return false
-        val level = JoyConRumbleIntensity.entries.getOrNull(intensity) ?: return false
-        return rumbleSessions[listener.asBinder()]?.pulseRumble(level, durationMs, requestedAtMs) == true
+        return rumbleSessions[listener.asBinder()]
+            ?.pulseRumble(lowAmplitudeCode, highAmplitudeCode, durationMs, requestedAtMs) == true
     }
 
     @Synchronized
@@ -187,8 +190,8 @@ class KeyInjectionService : IKeyInjection.Stub() {
     override fun isReady(): Boolean = gateway.warmUp()
 
     @Synchronized
-    override fun press(owner: Long, keyCodes: IntArray, targetUid: Int): Boolean {
-        if (!canInjectKeys(keyCodes, targetUid)) return false
+    override fun press(owner: Long, keyCodes: IntArray, targetUid: Int): Int {
+        if (!canInjectKeys(keyCodes, targetUid)) return KEY_OUTPUT_FAILED
         return keys.press(owner, keyCodes, targetUid)
     }
 
@@ -199,9 +202,11 @@ class KeyInjectionService : IKeyInjection.Stub() {
     override fun tap(
         owner: Long, keyCodes: IntArray, targetUid: Int,
         triggerProbe: IBinder?, triggerSlot: Int, triggerAtNanos: Long,
-    ): Boolean {
-        if (Build.VERSION.SDK_INT < 34 || !canInjectKeys(keyCodes, targetUid)) return false
-        if (triggerProbe != null && wheels[triggerProbe]?.isJoyConHeld(triggerSlot, triggerAtNanos) != true) return false
+    ): Int {
+        if (Build.VERSION.SDK_INT < 34 || !canInjectKeys(keyCodes, targetUid)) return KEY_OUTPUT_FAILED
+        if (triggerProbe != null && wheels[triggerProbe]?.isJoyConHeld(triggerSlot, triggerAtNanos) != true) {
+            return KEY_OUTPUT_FAILED
+        }
         return keys.tap(owner, keyCodes, targetUid) { SystemClock.sleep(18) }
     }
 
@@ -211,8 +216,8 @@ class KeyInjectionService : IKeyInjection.Stub() {
             (Build.VERSION.SDK_INT < 34 || targetUid >= 0)
 
     @Synchronized
-    override fun repeat(owner: Long, repeatCount: Int, flags: Int): Boolean =
-        client != null && keys.repeat(owner, repeatCount, flags)
+    override fun repeat(owner: Long, repeatCount: Int, flags: Int): Int =
+        if (client != null) keys.repeat(owner, repeatCount, flags) else KEY_OUTPUT_FAILED
 
     @Synchronized
     override fun releaseAll(): Boolean = keys.releaseAll()

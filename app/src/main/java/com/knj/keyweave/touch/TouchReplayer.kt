@@ -61,7 +61,7 @@ class TouchReplayer(
         return !isBusy && validate(variant, readTarget()) == null
     }
 
-    /** Returns true when the sequence is accepted. All outcomes are posted to the main thread. */
+    /** Returns true when Android accepts the first gesture. All outcomes are posted to the main thread. */
     fun play(variant: TouchVariant, onResult: (Result) -> Unit = {}): Boolean {
         checkTouchMainThread()
         if (isBusy) return reject(onResult, Failure.BUSY)
@@ -125,7 +125,7 @@ class TouchReplayer(
         active = run
         main.postDelayed(run.watchTarget, TARGET_CHECK_MS)
         dispatchNext(run)
-        return true
+        return run.awaitingCallback
     }
 
     private fun dispatchNext(run: Run) {

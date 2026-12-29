@@ -3,14 +3,19 @@ import com.knj.keyweave.bridge.IStylusListener;
 import com.knj.keyweave.bridge.IInputProbeListener;
 
 interface IKeyInjection {
+    const int KEY_OUTPUT_FAILED = 0;
+    const int KEY_OUTPUT_SENT = 1;
+    // The key is already held or repeated by another mapping.
+    const int KEY_OUTPUT_SHARED = 2;
+
     void destroy() = 16777114;
     boolean attachClient(IBinder client) = 1;
     boolean isReady() = 2;
-    boolean press(long owner, in int[] keyCodes, int targetUid) = 3;
-    boolean repeat(long owner, int repeatCount, int flags) = 17;
+    int press(long owner, in int[] keyCodes, int targetUid) = 3;
+    int repeat(long owner, int repeatCount, int flags) = 17;
     boolean release(long owner, boolean sendKeyUps) = 6;
-    boolean tap(long owner, in int[] keyCodes, int targetUid,
-                @nullable IBinder triggerProbe, int triggerSlot, long triggerAtNanos) = 18;
+    int tap(long owner, in int[] keyCodes, int targetUid,
+            @nullable IBinder triggerProbe, int triggerSlot, long triggerAtNanos) = 18;
     boolean releaseAll() = 5;
     boolean listenStylus(IStylusListener listener) = 7;
     void unlistenStylus(IStylusListener listener) = 8;
@@ -28,7 +33,7 @@ interface IKeyInjection {
     void stopStick(IInputProbeListener listener) = 16;
     boolean startJoyConRumble(IBinder client, String descriptor, String deviceName, int vendorId,
                               int productId, int runtimeId, IInputProbeListener listener) = 19;
-    boolean pulseJoyCon(IBinder client, IInputProbeListener listener, int intensity,
+    boolean pulseJoyCon(IBinder client, IInputProbeListener listener, int lowAmplitudeCode, int highAmplitudeCode,
                         int durationMs, long requestedAtMs) = 20;
     void cancelJoyConRumble(IBinder client, IInputProbeListener listener) = 21;
     void stopJoyConRumble(IBinder client, IInputProbeListener listener) = 22;

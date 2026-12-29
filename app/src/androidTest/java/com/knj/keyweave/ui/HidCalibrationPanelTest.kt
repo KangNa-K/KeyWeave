@@ -87,10 +87,15 @@ class HidCalibrationPanelTest {
     @Test fun joyConRumbleShowsAvailabilityTestsDraftAndSavesPerDevice() {
         val joyCon = DeviceIdentity("joycon-right", "Nintendo Switch Right Joy-Con", Transport.HID)
         val rumbleHost = object : CalibrationHost(joyCon) {
-            val tests = mutableListOf<Pair<DeviceIdentity, JoyConRumbleSettings>>()
+            val tests = mutableListOf<Triple<DeviceIdentity, JoyConRumbleSettings, Boolean>>()
+            val cancelled = mutableListOf<DeviceIdentity>()
 
-            override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) {
-                tests += device to settings
+            override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings, repeat: Boolean) {
+                tests += Triple(device, settings, repeat)
+            }
+
+            override fun cancelJoyConRumbleTest(device: DeviceIdentity) {
+                cancelled += device
             }
         }
         rumbleHost.state.value = rumbleHost.state.value.copy(
@@ -102,8 +107,9 @@ class HidCalibrationPanelTest {
         tap("诊断与校准")
         compose.onNodeWithText("震动反馈").performClick()
 
-        compose.onNodeWithText("HID 写入不可用").assertIsDisplayed()
-        compose.onNodeWithText("测试震动").assertIsNotEnabled()
+        compose.onNodeWithText("HID 写入不可用").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("测试单击").assertIsNotEnabled()
+        compose.onNodeWithText("测试连发").assertIsNotEnabled()
         compose.runOnIdle {
             rumbleHost.state.value = rumbleHost.state.value.copy(
                 joyConRumbleStatus = mapOf(joyCon.id to UiJoyConRumbleStatus(
@@ -112,24 +118,45 @@ class HidCalibrationPanelTest {
             )
         }
 
-        compose.onNodeWithText("已连接 · HID 震动可用").assertIsDisplayed()
-        compose.onNodeWithText("测试震动").assertIsEnabled()
-        compose.onNodeWithText("强烈").performScrollTo().performClick()
-        compose.onNodeWithText("测试震动").performScrollTo().performClick()
+        compose.onNodeWithText("已连接 · HID 震动可用").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("清脆刻度").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("震动时长", substring = true).assertDoesNotExist()
+        tap("强烈")
+        tap("测试单击")
+        tap("测试连发")
+        val crisp = JoyConRumbleSettings(intensity = JoyConRumbleIntensity.STRONG)
         compose.runOnIdle {
-            assertEquals(
-                listOf(joyCon to JoyConRumbleSettings(intensity = JoyConRumbleIntensity.STRONG)),
-                rumbleHost.tests,
-            )
+            assertEquals(listOf(Triple(joyCon, crisp, false), Triple(joyCon, crisp, true)), rumbleHost.tests)
+            assertEquals(0, rumbleHost.writes)
+        }
+        compose.onNodeWithText("体感").performClick()
+        compose.runOnIdle { assertEquals(listOf(joyCon), rumbleHost.cancelled) }
+        compose.onNodeWithText("震动反馈").performClick()
+        tap("自定义")
+        compose.onNodeWithText("震动时长 30 ms").performScrollTo().assertIsDisplayed()
+        tap("测试连发")
+        val custom = crisp.copy(mode = JoyConRumbleMode.CUSTOM)
+        compose.runOnIdle { assertEquals(Triple(joyCon, custom, true), rumbleHost.tests.last()) }
+        tap("启用震动反馈")
+        compose.onNodeWithText("测试连发").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf(joyCon, joyCon), rumbleHost.cancelled)
         }
         compose.onNodeWithText("保存").performClick()
         compose.runOnIdle {
             assertEquals(1, rumbleHost.writes)
             assertEquals(
-                JoyConRumbleSettings(intensity = JoyConRumbleIntensity.STRONG),
+                custom.copy(enabled = false),
                 rumbleHost.state.value.config.hidSettings.getValue(joyCon.id).joyConRumble,
             )
         }
+        tap("诊断与校准")
+        compose.onNodeWithText("震动反馈").performClick()
+        tap("启用震动反馈")
+        tap("测试连发")
+        compose.runOnIdle { rumbleHost.state.value = rumbleHost.state.value.copy(devices = emptyList()) }
+        compose.runOnIdle { assertEquals(listOf(joyCon, joyCon, joyCon), rumbleHost.cancelled) }
+        compose.onNodeWithText("测试连发").assertIsNotEnabled()
     }
 
     @Test fun cancellingQ36TakeoverDiscardsTheDraft() {
@@ -409,8 +436,6 @@ internal open class CalibrationHost(private val device: DeviceIdentity) : UiHost
     var usageRows = emptyList<com.knj.keyweave.model.UsageAggregate>()
     var inputUsageRows = emptyList<com.knj.keyweave.model.InputUsageAggregate>()
     var writes = 0
-
-    override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) = Unit
 
     fun emit(id: String, key: InputControl.Key) {
         state.value = state.value.copy(hidSignal = UiHidSignal(id, key, down = true, repeat = false))

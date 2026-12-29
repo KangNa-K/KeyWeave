@@ -1,6 +1,9 @@
 package com.knj.keyweave.bridge
 
 import android.view.KeyEvent
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_FAILED
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SENT
+import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_SHARED
 
 internal class KeyboardKeyState(
     private val uptimeMillis: () -> Long,
@@ -18,11 +21,14 @@ internal class KeyboardKeyState(
     private val owners = mutableMapOf<Long, List<Int>>()
 
     @Synchronized
-    fun press(owner: Long, keyCodes: IntArray, targetUid: Int): Boolean {
-        if (owner in owners || keyCodes.isEmpty() || held.values.any { it.targetUid != targetUid }) return false
+    fun press(owner: Long, keyCodes: IntArray, targetUid: Int): Int {
+        if (owner in owners || keyCodes.isEmpty() || held.values.any { it.targetUid != targetUid }) {
+            return KEY_OUTPUT_FAILED
+        }
         val ordered = keyCodes.sortedBy { if (modifierMask(it) != 0) 0 else 1 }
         val applied = mutableListOf<Int>()
         owners[owner] = applied
+        var result = KEY_OUTPUT_SHARED
         for (code in ordered) {
             val existing = held[code]
             if (existing != null) {
@@ -32,25 +38,26 @@ internal class KeyboardKeyState(
                 val meta = metaState() or modifierMask(code)
                 if (!inject(PlannedKeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, code, meta), targetUid)) {
                     release(owner, sendKeyUps = true)
-                    return false
+                    return KEY_OUTPUT_FAILED
                 }
+                result = KEY_OUTPUT_SENT
                 held[code] = HeldKey(downTime, targetUid, linkedSetOf(owner))
             }
             applied += code
         }
-        return true
+        return result
     }
 
     @Synchronized
-    fun repeat(owner: Long, repeatCount: Int, flags: Int): Boolean {
-        if (repeatCount <= 0) return false
-        val keys = owners[owner] ?: return false
-        val code = keys.lastOrNull { modifierMask(it) == 0 } ?: return false
-        val heldKey = held[code] ?: return false
+    fun repeat(owner: Long, repeatCount: Int, flags: Int): Int {
+        if (repeatCount <= 0) return KEY_OUTPUT_FAILED
+        val keys = owners[owner] ?: return KEY_OUTPUT_FAILED
+        val code = keys.lastOrNull { modifierMask(it) == 0 } ?: return KEY_OUTPUT_FAILED
+        val heldKey = held[code] ?: return KEY_OUTPUT_FAILED
         if (heldKey.repeatOwner == null || heldKey.repeatOwner !in heldKey.owners) {
             heldKey.repeatOwner = owner
         }
-        if (heldKey.repeatOwner != owner) return true
+        if (heldKey.repeatOwner != owner) return KEY_OUTPUT_SHARED
         val nextRepeatCount = heldKey.repeatCount + 1
         val injected = inject(
             PlannedKeyEvent(
@@ -64,20 +71,22 @@ internal class KeyboardKeyState(
             ),
             heldKey.targetUid,
         )
-        if (injected) heldKey.repeatCount = nextRepeatCount
-        return injected
+        if (!injected) return KEY_OUTPUT_FAILED
+        heldKey.repeatCount = nextRepeatCount
+        return KEY_OUTPUT_SENT
     }
 
     @Synchronized
-    fun tap(owner: Long, keyCodes: IntArray, targetUid: Int, hold: () -> Unit): Boolean {
-        if (!press(owner, keyCodes, targetUid)) return false
+    fun tap(owner: Long, keyCodes: IntArray, targetUid: Int, hold: () -> Unit): Int {
+        val result = press(owner, keyCodes, targetUid)
+        if (result == KEY_OUTPUT_FAILED) return result
         val released: Boolean
         try {
             hold()
         } finally {
             released = release(owner, sendKeyUps = true)
         }
-        return released
+        return if (released) result else KEY_OUTPUT_FAILED
     }
 
     @Synchronized

@@ -117,8 +117,8 @@ interface UiHost {
         progress: (String) -> Unit = {},
     ): Q36MotionSettings =
         error("当前宿主不支持 Q36 厂商体感配置")
-    /** Enqueue a one-shot test pulse when the current device session supports Joy-Con rumble. */
-    fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) = Unit
+    fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings, repeat: Boolean) = Unit
+    fun cancelJoyConRumbleTest(device: DeviceIdentity) = Unit
     suspend fun probeInput(): UiLearnedInput
     suspend fun listApps(): List<UiApp>
     suspend fun deviceAction(action: UiDeviceAction, candidate: String? = null)

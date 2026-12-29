@@ -11,14 +11,17 @@ import com.knj.keyweave.bridge.IInputProbeListener
 import com.knj.keyweave.bridge.IKeyInjection
 import com.knj.keyweave.bridge.KeyboardBridge
 import com.knj.keyweave.model.DeviceIdentity
-import com.knj.keyweave.model.JoyConRumbleIntensity
+import com.knj.keyweave.model.JoyConRumblePulse
 import com.knj.keyweave.model.JoyConRumbleSettings
+import com.knj.keyweave.model.JoyConRumbleSettings.Companion.MAX_PULSE_AGE_MS
+import com.knj.keyweave.model.JoyConRumbleSettings.Companion.MIN_PULSE_GAP_MS
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.joyConLayout
 import com.knj.keyweave.ui.UiJoyConRumbleStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +29,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Accents the first emitted output and sends a lighter pulse for each subsequent step. */
+internal class JoyConPulse(private val trigger: (first: Boolean, intervalMs: Long?) -> Unit) {
+    private var started = false
+
+    fun start() {
+        if (started) return
+        started = true
+        trigger(true, null)
+    }
+
+    fun step(intervalMs: Long) {
+        val first = !started
+        started = true
+        trigger(first, intervalMs)
+    }
+}
 
 internal class JoyConFeedback(
     context: Context,
@@ -46,17 +66,25 @@ internal class JoyConFeedback(
         }
     }
 
-    fun trigger(deviceId: String) {
+    fun trigger(deviceId: String, first: Boolean, repeatIntervalMs: Long?) {
+        val outputAtMs = SystemClock.elapsedRealtime()
         val connection = connections[deviceId] ?: return
         val preferences = config.value.rumblePreferences(deviceId)
         connection.updatePreferences(preferences)
-        if (!preferences.paused && preferences.settings.enabled) connection.pulse(preferences.settings)
+        val settings = preferences.settings
+        if (preferences.paused || !settings.enabled || connection.previewing) return
+        connection.pulse(settings.pulse(first, repeatIntervalMs), outputAtMs)
     }
 
-    fun test(device: DeviceIdentity, settings: JoyConRumbleSettings) {
+    fun test(device: DeviceIdentity, settings: JoyConRumbleSettings, repeat: Boolean) {
+        if (!settings.enabled) return
         val connection = connections[device.id]?.takeIf { it.entry.identity == device } ?: return
         connection.updatePreferences(config.value.rumblePreferences(device.id))
-        connection.pulse(settings)
+        connection.preview(settings, repeat)
+    }
+
+    fun cancelTest(device: DeviceIdentity) {
+        connections[device.id]?.takeIf { it.entry.identity == device && it.previewing }?.stop()
     }
 
     private fun reconcile() {
@@ -132,8 +160,10 @@ internal class JoyConFeedback(
         private var rawFinished = false
         private var callbackVersion = 0
         private var pulseJob: Job? = null
-        private var nextRequestAtMs = 0L
-        private var nextOutputAtMs = 0L
+        private var previewJob: Job? = null
+        private var nextNativePulseAtMs = 0L
+
+        val previewing get() = previewJob?.isActive == true
 
         var outputStatus = UiJoyConRumbleStatus(message = "已连接 · 正在检测震动")
             private set
@@ -208,39 +238,49 @@ internal class JoyConFeedback(
             preferences = next
         }
 
-        fun pulse(settings: JoyConRumbleSettings) {
-            val requestedAt = SystemClock.elapsedRealtime()
-            if (!current || !outputStatus.available || requestedAt < nextRequestAtMs || pulseJob?.isActive == true ||
-                settings.durationMs !in JoyConRumbleSettings.MIN_DURATION_MS..JoyConRumbleSettings.MAX_DURATION_MS
-            ) return
-            nextRequestAtMs = requestedAt + MIN_INTERVAL_MS
+        fun preview(settings: JoyConRumbleSettings, repeat: Boolean) {
+            if (!current || !outputStatus.available) return
+            val stopping = stop()
+            val first = settings.pulse(first = true, intervalMs = PREVIEW_INTERVAL_MS.takeIf { repeat })
+            val tick = settings.pulse(first = false, intervalMs = PREVIEW_INTERVAL_MS)
+            previewJob = scope.launch {
+                stopping?.join()
+                delay(MIN_PULSE_GAP_MS)
+                pulse(first, SystemClock.elapsedRealtime())
+                if (repeat) repeat(5) {
+                    delay(PREVIEW_INTERVAL_MS)
+                    pulse(tick, SystemClock.elapsedRealtime())
+                }
+                // Keep the last pulse cancellable while its request is in flight and its motor is active.
+                delay((if (repeat) tick else first).durationMs + MAX_PULSE_AGE_MS)
+            }
+        }
+
+        fun pulse(pulse: JoyConRumblePulse, requestedAt: Long) {
+            if (!current || !outputStatus.available || pulseJob?.isActive == true) return
             val expectedPreferences = preferences
             val vibrator = native
             val previousCallback = callbackVersion
             pulseJob = scope.launch {
                 val accepted = withContext(worker) {
                     val now = SystemClock.elapsedRealtime()
-                    if (now - requestedAt >= MIN_INTERVAL_MS || now < nextOutputAtMs || !connected(entry) ||
+                    if (now - requestedAt >= MAX_PULSE_AGE_MS || !connected(entry) ||
                         config.value.rumblePreferences(identity.id) != expectedPreferences
                     ) return@withContext null
                     ensureActive()
-                    nextOutputAtMs = now + MIN_INTERVAL_MS
+                    if (vibrator != null && now < nextNativePulseAtMs) return@withContext null
                     runCatching {
                         if (vibrator != null) {
                             if (currentDevice(entry) == null) return@runCatching false
-                            val amplitude = if (vibrator.hasAmplitudeControl()) {
-                                when (settings.intensity) {
-                                    JoyConRumbleIntensity.LIGHT -> 70
-                                    JoyConRumbleIntensity.MEDIUM -> 150
-                                    JoyConRumbleIntensity.STRONG -> 255
-                                }
-                            } else VibrationEffect.DEFAULT_AMPLITUDE
-                            vibrator.vibrate(VibrationEffect.createOneShot(settings.durationMs.toLong(), amplitude))
+                            val amplitude = if (vibrator.hasAmplitudeControl()) pulse.systemAmplitude
+                                else VibrationEffect.DEFAULT_AMPLITUDE
+                            vibrator.vibrate(VibrationEffect.createOneShot(pulse.durationMs.toLong(), amplitude))
+                            nextNativePulseAtMs = SystemClock.elapsedRealtime() + pulse.durationMs + MIN_PULSE_GAP_MS
                             true
                         } else {
                             rawBridge?.pulseJoyCon(
-                                bridge.joyConRumbleClient, listener, settings.intensity.ordinal,
-                                settings.durationMs, requestedAt,
+                                bridge.joyConRumbleClient, listener, pulse.lowAmplitudeCode, pulse.highAmplitudeCode,
+                                pulse.durationMs, requestedAt,
                             ) == true
                         }
                     }.getOrDefault(false)
@@ -251,14 +291,18 @@ internal class JoyConFeedback(
             }
         }
 
-        fun stop(close: Boolean = false) {
+        fun stop(close: Boolean = false): Job? {
+            previewJob?.cancel()
             pulseJob?.cancel()
             val vibrator = native
             val remote = rawBridge.takeIf { rawStarted && !rawFinished }
-            if (vibrator == null && remote == null) return
-            scope.launch(worker) {
+            if (vibrator == null && remote == null) return null
+            return scope.launch(worker) {
                 runCatching {
-                    vibrator?.cancel()
+                    if (vibrator != null && currentDevice(entry) != null) {
+                        vibrator.cancel()
+                        nextNativePulseAtMs = SystemClock.elapsedRealtime() + MIN_PULSE_GAP_MS
+                    }
                     if (close) remote?.stopJoyConRumble(bridge.joyConRumbleClient, listener)
                     else remote?.cancelJoyConRumble(bridge.joyConRumbleClient, listener)
                 }
@@ -275,7 +319,7 @@ internal class JoyConFeedback(
     }
 
     private companion object {
-        const val MIN_INTERVAL_MS = 60L
         const val RUMBLE_READY = "RUMBLE_READY"
+        const val PREVIEW_INTERVAL_MS = 110L
     }
 }

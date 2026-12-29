@@ -179,7 +179,6 @@ internal fun DevicesPage(
                 connected = connected.any { it.id == device.id },
                 rumbleAvailable = rumbleStatus?.available == true,
                 rumbleStatus = rumbleStatus?.message,
-                onTestRumble = host::testJoyConRumble,
                 dismiss = { calibrating = null },
             )
         }

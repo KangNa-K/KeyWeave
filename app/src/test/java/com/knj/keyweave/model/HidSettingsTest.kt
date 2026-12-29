@@ -51,6 +51,10 @@ class HidSettingsTest {
     @Test fun joyConRumbleDefaultsForLegacySettingsAndPersistsPerDevice() {
         val old = ConfigStore.decode("""{"version":5,"hidSettings":{"pad":{"mode":"SCAN_CODE"}}}""")
         assertEquals(JoyConRumbleSettings(), old.hidSettings.getValue(pad.id).joyConRumble)
+        val legacy = ConfigStore.decode(
+            """{"version":5,"hidSettings":{"pad":{"joyConRumble":{"enabled":false,"intensity":"STRONG","durationMs":67}}}}""",
+        ).hidSettings.getValue(pad.id).joyConRumble
+        assertEquals(JoyConRumbleSettings(false, JoyConRumbleIntensity.STRONG, 67, JoyConRumbleMode.CRISP), legacy)
 
         val left = DeviceIdentity("joycon-left", "Left Joy-Con", Transport.HID)
         val right = DeviceIdentity("joycon-right", "Right Joy-Con", Transport.HID)
@@ -58,6 +62,7 @@ class HidSettingsTest {
             enabled = true,
             intensity = JoyConRumbleIntensity.LIGHT,
             durationMs = JoyConRumbleSettings.MIN_DURATION_MS,
+            mode = JoyConRumbleMode.CUSTOM,
         )
         val rightRumble = JoyConRumbleSettings(
             enabled = false,
@@ -82,6 +87,31 @@ class HidSettingsTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             HidSettings(joyConRumble = JoyConRumbleSettings(durationMs = JoyConRumbleSettings.MAX_DURATION_MS + 1)).validate()
+        }
+    }
+
+    @Test fun joyConRumbleLeavesAGapBetweenFastRepeats() {
+        val custom = JoyConRumbleSettings(durationMs = 80, mode = JoyConRumbleMode.CUSTOM)
+        assertEquals(80, custom.pulse(first = true).durationMs)
+        assertEquals(30, custom.pulse(first = false, intervalMs = 50).durationMs)
+        assertEquals(80, custom.pulse(first = false, intervalMs = 110).durationMs)
+        assertEquals(15, custom.copy(durationMs = 15).pulse(first = false, intervalMs = 50).durationMs)
+    }
+
+    @Test fun crispRumbleAccentsFirstOutputAndLeavesSpaceAtBothRepeatRates() {
+        val durations = listOf(16 to 15, 18 to 15, 20 to 16)
+        for ((intensity, duration) in JoyConRumbleIntensity.entries.zip(durations)) {
+            val settings = JoyConRumbleSettings(intensity = intensity, durationMs = 80)
+            val first = settings.pulse(first = true)
+            val tick = settings.pulse(first = false, intervalMs = 50)
+            assertEquals(duration.first, first.durationMs)
+            assertEquals(duration.second, tick.durationMs)
+            assertEquals(first, settings.pulse(first = true, intervalMs = 110))
+            assertEquals(tick, settings.pulse(first = false, intervalMs = 110))
+            assertTrue(tick.lowAmplitudeCode < first.lowAmplitudeCode)
+            assertTrue(tick.highAmplitudeCode < first.highAmplitudeCode)
+            assertTrue(tick.systemAmplitude < first.systemAmplitude)
+            assertTrue(first.durationMs + JoyConRumbleSettings.MIN_PULSE_GAP_MS < 50)
         }
     }
 
