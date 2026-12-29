@@ -81,6 +81,7 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
         .daemon(false).tag("keyweave-keyboard").processNameSuffix("keyboard")
         .debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE + BRIDGE_REVISION)
     private val token = Binder()
+    internal val joyConRumbleClient: IBinder get() = token
     private val mutableState = MutableStateFlow(State.OFFLINE)
     val state = mutableState.asStateFlow()
     private var remote: IKeyInjection? = null
@@ -207,6 +208,6 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
 
     private companion object {
         const val PERMISSION_REQUEST = 5101
-        const val BRIDGE_REVISION = 18
+        const val BRIDGE_REVISION = 19
     }
 }

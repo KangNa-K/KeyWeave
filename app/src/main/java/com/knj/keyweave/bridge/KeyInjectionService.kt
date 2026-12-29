@@ -7,6 +7,8 @@ import com.knj.keyweave.bridge.service.ReflectionInputEventGateway
 import com.knj.keyweave.bridge.service.ShellInputProbe
 import com.knj.keyweave.bridge.service.ShellStylusReader
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.JoyConRumbleIntensity
+import com.knj.keyweave.model.JoyConRumbleSettings
 import com.knj.keyweave.model.Transport
 
 class KeyInjectionService : IKeyInjection.Stub() {
@@ -14,6 +16,7 @@ class KeyInjectionService : IKeyInjection.Stub() {
     private val wheels = mutableMapOf<IBinder, ShellInputProbe>()
     private val gyros = mutableMapOf<IBinder, ShellInputProbe>()
     private val sticks = mutableMapOf<IBinder, ShellInputProbe>()
+    private val rumbleSessions = mutableMapOf<IBinder, ShellInputProbe>()
     private var probeOwner: IBinder? = null
 
     @Synchronized
@@ -90,7 +93,48 @@ class KeyInjectionService : IKeyInjection.Stub() {
         return true
     }
 
+    @Synchronized
+    override fun startJoyConRumble(
+        client: IBinder, descriptor: String, deviceName: String, vendorId: Int, productId: Int,
+        runtimeId: Int, listener: IInputProbeListener,
+    ): Boolean {
+        if (client != this.client || !client.isBinderAlive || vendorId != 0x057e ||
+            productId !in 0x2006..0x2007 || runtimeId < 0 || descriptor.isBlank() || deviceName.isBlank()
+        ) return false
+        val owner = listener.asBinder()
+        if (owner in rumbleSessions) return false
+        val device = DeviceIdentity(descriptor, deviceName, Transport.HID, vendorId, productId)
+        val next = ShellInputProbe(device, listener::onUpdate, onClosed = {
+            synchronized(this) { rumbleSessions.remove(owner) }
+        }, rumbleRuntimeId = runtimeId)
+        rumbleSessions[owner] = next
+        next.start()
+        return true
+    }
+
+    @Synchronized
+    override fun pulseJoyCon(
+        client: IBinder, listener: IInputProbeListener, intensity: Int, durationMs: Int, requestedAtMs: Long,
+    ): Boolean {
+        if (client != this.client || !client.isBinderAlive ||
+            durationMs !in JoyConRumbleSettings.MIN_DURATION_MS..JoyConRumbleSettings.MAX_DURATION_MS
+        ) return false
+        val level = JoyConRumbleIntensity.entries.getOrNull(intensity) ?: return false
+        return rumbleSessions[listener.asBinder()]?.pulseRumble(level, durationMs, requestedAtMs) == true
+    }
+
+    @Synchronized
+    override fun cancelJoyConRumble(client: IBinder, listener: IInputProbeListener) {
+        if (client == this.client) rumbleSessions[listener.asBinder()]?.cancelRumble()
+    }
+
+    @Synchronized
+    override fun stopJoyConRumble(client: IBinder, listener: IInputProbeListener) {
+        if (client == this.client) rumbleSessions[listener.asBinder()]?.close()
+    }
+
     private fun stopReaders() {
+        rumbleSessions.values.toList().forEach { it.close() }
         probe?.close()
         wheels.values.toList().forEach { it.close() }
         gyros.values.toList().forEach { it.close() }

@@ -171,6 +171,9 @@ data class Rule(
     val preset: PresetOrigin? = null,
     val sendMode: SendMode = SendMode.STANDARD,
     val extraActions: List<OutputAction> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val feedbackLabel: String? = null,
 ) {
     val actions: List<OutputAction> get() = listOf(action) + extraActions
 

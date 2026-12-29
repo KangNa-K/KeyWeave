@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
@@ -829,23 +828,27 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                     CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
                     return@BoxWithConstraints
                 }
-                val density = LocalDensity.current
-                val fontScale = density.fontScale
+                val fontScale = LocalDensity.current.fontScale
                 val margin = workspaceHorizontalMargin(LocalWorkspaceWidth.current ?: maxWidth)
                 val workspaceWidth = maxWidth.coerceAtMost(WorkspaceMaxWidth) - margin * 2
                 val wide = (LocalWorkspaceWidth.current ?: maxWidth).value / fontScale.coerceAtLeast(1f) >= 840f
                 val hasEditor = draft != null || selectedRule != null
                 val firstDeviceSetup = activeFilter == null && availableDevices.isEmpty() && !hasEditor &&
                     state.devicesLoaded && state.config.customDevices.isEmpty() && profile?.rules?.isEmpty() == true
-                val keyboardHeight = with(density) { WindowInsets.ime.getBottom(density).toDp() }
-                val prioritizeEditor = hasEditor &&
-                    (!wide || (maxHeight - keyboardHeight).value / fontScale < 420f)
+                // Keep the editor presentation stable while the IME opens. Including the IME
+                // inset in this decision moves a wide-screen editor between the split and
+                // single-panel branches, which disposes its text field and drops focus.
+                val prioritizeEditor = remember(hasEditor, wide, fontScale) {
+                    hasEditor && (!wide || maxHeight.value / fontScale < 420f)
+                }
                 val workspaceIntro = if (showInlineIntro) {
                     Modifier.clearAndSetSemantics { hideFromAccessibility() }
                         .focusProperties { onEnter = { cancelFocusChange() } }
                         .focusGroup()
                 } else Modifier
-                Column(Modifier.widthIn(max = WorkspaceMaxWidth).fillMaxSize().then(workspaceIntro).imePadding()
+                val workspaceImePadding = if (hasEditor) Modifier else Modifier.imePadding()
+                Column(Modifier.widthIn(max = WorkspaceMaxWidth).fillMaxSize().then(workspaceIntro)
+                    .then(workspaceImePadding)
                     .padding(horizontal = margin, vertical = WorkspaceVerticalMargin),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (page) {

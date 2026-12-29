@@ -29,6 +29,7 @@ import com.knj.keyweave.bridge.KeyboardBridge
 import com.knj.keyweave.migration.LegacyMigration
 import com.knj.keyweave.model.ConfigStore
 import com.knj.keyweave.model.CustomDeviceBackup
+import com.knj.keyweave.model.JoyConRumbleSettings
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
@@ -216,6 +217,7 @@ class MainActivity : ComponentActivity(), UiHost {
                 .combine(runtime.gyroStatus) { state, status -> state.copy(gyroStatus = status) }
                 .combine(runtime.hidSignal) { state, signal -> state.copy(hidSignal = signal) }
                 .combine(runtime.recentHidPress) { state, signal -> state.copy(recentHidPress = signal) }
+                .combine(runtime.joyConFeedback.status) { state, status -> state.copy(joyConRumbleStatus = status) }
                 .collect { mutableState.value = it }
         }
     }
@@ -233,6 +235,9 @@ class MainActivity : ComponentActivity(), UiHost {
     override suspend fun learnSignal(deviceId: String) = runtime.learn(deviceId, raw = true).control as InputControl.Key
 
     override fun reconnectUsb(deviceId: String) = runtime.reconnectUsb(deviceId)
+
+    override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) =
+        runtime.joyConFeedback.test(device, settings)
 
     override fun observeHid(device: DeviceIdentity, source: String, update: (String) -> Unit): java.io.Closeable {
         check(runtime.hid.entries.value.singleOrNull { it.identity == device } != null) { "请仅连接一台相同标识的设备" }

@@ -373,4 +373,22 @@ class MappingDraftTest {
         ))))
         ConfigValidation.validate(oldRotation)
     }
+
+    @Test
+    fun feedbackLabelSurvivesEditingAndBlankInputClearsIt() {
+        val original = rule.copy(feedbackLabel = "画布平移")
+        val before = config.copy(profiles = listOf(config.activeProfile.copy(
+            devices = listOf(device),
+            rules = listOf(original),
+        )))
+        val draft = MappingDraft.from("default", original)
+
+        assertEquals("画布平移", draft.feedbackLabel)
+        val saved = draft.copy(feedbackLabel = "  平移画布  ").saveTo(before)
+        assertEquals("平移画布", saved.activeProfile.rules.single().feedbackLabel)
+
+        val reopened = MappingDraft.from("default", saved.activeProfile.rules.single())
+        val cleared = reopened.copy(feedbackLabel = "   ").saveTo(saved)
+        assertNull(cleared.activeProfile.rules.single().feedbackLabel)
+    }
 }

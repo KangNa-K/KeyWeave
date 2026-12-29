@@ -58,6 +58,25 @@ private fun slotLabel(slot: Int): String {
 enum class HidMode { AUTO, KEY_CODE, SCAN_CODE, USB_BUTTONS }
 
 @Serializable
+enum class JoyConRumbleIntensity { LIGHT, MEDIUM, STRONG }
+
+@Serializable
+data class JoyConRumbleSettings(
+    val enabled: Boolean = true,
+    val intensity: JoyConRumbleIntensity = JoyConRumbleIntensity.MEDIUM,
+    val durationMs: Int = 30,
+) {
+    fun validate() {
+        require(durationMs in MIN_DURATION_MS..MAX_DURATION_MS) { "Joy-Con 震动时长必须在 $MIN_DURATION_MS–$MAX_DURATION_MS ms 之间" }
+    }
+
+    companion object {
+        const val MIN_DURATION_MS = 15
+        const val MAX_DURATION_MS = 80
+    }
+}
+
+@Serializable
 data class PhysicalControl(val slot: Int, val signal: InputControl.Key) {
     fun label() = slotLabel(slot)
     fun key() = slotKey(slot)
@@ -71,9 +90,11 @@ data class HidSettings(
     /** Configuration stored in the Q36 Pro firmware, independent of KeyWeave's runtime gyro mapping. */
     val q36Motion: Q36MotionSettings = Q36MotionSettings(),
     val q36InputEnabled: Boolean = true,
+    val joyConRumble: JoyConRumbleSettings = JoyConRumbleSettings(),
 ) {
     fun validate() {
         gyro.validate()
+        joyConRumble.validate()
         q36Motion.validate()
         require(bindings.size <= MAX_SLOT && bindings.distinctBy { it.slot }.size == bindings.size) { "实体键位重复" }
         val scans = mutableSetOf<Int>()

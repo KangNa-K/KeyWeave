@@ -84,6 +84,54 @@ class HidCalibrationPanelTest {
         }
     }
 
+    @Test fun joyConRumbleShowsAvailabilityTestsDraftAndSavesPerDevice() {
+        val joyCon = DeviceIdentity("joycon-right", "Nintendo Switch Right Joy-Con", Transport.HID)
+        val rumbleHost = object : CalibrationHost(joyCon) {
+            val tests = mutableListOf<Pair<DeviceIdentity, JoyConRumbleSettings>>()
+
+            override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) {
+                tests += device to settings
+            }
+        }
+        rumbleHost.state.value = rumbleHost.state.value.copy(
+            joyConRumbleStatus = mapOf(joyCon.id to UiJoyConRumbleStatus(
+                available = false, message = "HID 写入不可用",
+            )),
+        )
+        compose.setContent { DeviceScreen(rumbleHost) }
+        tap("诊断与校准")
+        compose.onNodeWithText("震动反馈").performClick()
+
+        compose.onNodeWithText("HID 写入不可用").assertIsDisplayed()
+        compose.onNodeWithText("测试震动").assertIsNotEnabled()
+        compose.runOnIdle {
+            rumbleHost.state.value = rumbleHost.state.value.copy(
+                joyConRumbleStatus = mapOf(joyCon.id to UiJoyConRumbleStatus(
+                    available = true, message = "已连接 · HID 震动可用",
+                )),
+            )
+        }
+
+        compose.onNodeWithText("已连接 · HID 震动可用").assertIsDisplayed()
+        compose.onNodeWithText("测试震动").assertIsEnabled()
+        compose.onNodeWithText("强烈").performScrollTo().performClick()
+        compose.onNodeWithText("测试震动").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(
+                listOf(joyCon to JoyConRumbleSettings(intensity = JoyConRumbleIntensity.STRONG)),
+                rumbleHost.tests,
+            )
+        }
+        compose.onNodeWithText("保存").performClick()
+        compose.runOnIdle {
+            assertEquals(1, rumbleHost.writes)
+            assertEquals(
+                JoyConRumbleSettings(intensity = JoyConRumbleIntensity.STRONG),
+                rumbleHost.state.value.config.hidSettings.getValue(joyCon.id).joyConRumble,
+            )
+        }
+    }
+
     @Test fun cancellingQ36TakeoverDiscardsTheDraft() {
         val q36 = DeviceIdentity("q36-k", "Q36 Pro for KM Keyboard", Transport.HID)
         val q36Host = CalibrationHost(q36)
@@ -361,6 +409,8 @@ internal open class CalibrationHost(private val device: DeviceIdentity) : UiHost
     var usageRows = emptyList<com.knj.keyweave.model.UsageAggregate>()
     var inputUsageRows = emptyList<com.knj.keyweave.model.InputUsageAggregate>()
     var writes = 0
+
+    override fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) = Unit
 
     fun emit(id: String, key: InputControl.Key) {
         state.value = state.value.copy(hidSignal = UiHidSignal(id, key, down = true, repeat = false))

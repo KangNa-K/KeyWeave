@@ -34,11 +34,15 @@ internal fun GyroSetupDialog(host: UiHost, state: UiState, menuId: String?, dism
     val device = selected
     if (device != null) {
         key(device.id, menuId) {
+            val rumbleStatus = state.joyConRumbleStatus[device.id]
             HidDialog(
                 host = host,
                 state = state,
                 device = device,
                 connected = devices.any { it.id == device.id },
+                rumbleAvailable = rumbleStatus?.available == true,
+                rumbleStatus = rumbleStatus?.message,
+                onTestRumble = host::testJoyConRumble,
                 dismiss = dismiss,
                 initialGyroMenuId = menuId,
                 initiallyShowGyro = true,

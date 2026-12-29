@@ -113,12 +113,13 @@ class Q36MotionDialEditorTest {
             action = OutputAction.Q36MotionDial(listOf(KeyEvent.KEYCODE_MINUS), listOf(KeyEvent.KEYCODE_EQUALS)),
         )
         val draft = mutableStateOf(MappingDraft.from("default", rule).copy(learnedDevice = device))
+        val windowSize = mutableStateOf(DpSize(400.dp, 560.dp))
         val learned = mutableListOf<Boolean>()
         var saved = 0
         var deleted = 0
         var cancelled = 0
         compose.setContent {
-            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(400.dp, 560.dp))) {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(windowSize.value)) {
                 KeyWeaveManagementTheme {
                     EditorPanel(
                         modifier = Modifier.fillMaxSize(), draft = draft.value, scopeName = "全局",
@@ -134,12 +135,15 @@ class Q36MotionDialEditorTest {
         }
 
         compose.onNodeWithText("编辑绑定").assertIsDisplayed()
+        compose.onNodeWithText("触发提示名称").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("触发设置").assertDoesNotExist()
-        compose.onNodeWithText("添加组合前缀").assertIsDisplayed().performClick()
-        compose.onNodeWithText("重新录入").performClick()
+        compose.onNodeWithText("添加组合前缀").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("重新录入").performScrollTo().performClick()
+        compose.runOnIdle { windowSize.value = DpSize(600.dp, 260.dp) }
         compose.onNodeWithText("倾斜方向").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("上下").performClick()
-        compose.onNodeWithText("向上倾斜").assertIsDisplayed()
+        compose.onNodeWithText("上下").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { windowSize.value = DpSize(400.dp, 560.dp) }
+        compose.onNodeWithText("向上倾斜").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("向下倾斜").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("删除映射").assertIsDisplayed().performClick()
         compose.onNodeWithText("取消").assertIsDisplayed().performClick()

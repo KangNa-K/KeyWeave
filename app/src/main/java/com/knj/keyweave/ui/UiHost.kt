@@ -12,6 +12,7 @@ import com.knj.keyweave.model.joyConLayout
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.CustomDeviceTemplate
 import com.knj.keyweave.model.Q36MotionSettings
+import com.knj.keyweave.model.JoyConRumbleSettings
 import com.knj.keyweave.model.TouchLayout
 import com.knj.keyweave.model.TouchVariant
 import com.knj.keyweave.model.UsageAggregate
@@ -116,6 +117,8 @@ interface UiHost {
         progress: (String) -> Unit = {},
     ): Q36MotionSettings =
         error("当前宿主不支持 Q36 厂商体感配置")
+    /** Enqueue a one-shot test pulse when the current device session supports Joy-Con rumble. */
+    fun testJoyConRumble(device: DeviceIdentity, settings: JoyConRumbleSettings) = Unit
     suspend fun probeInput(): UiLearnedInput
     suspend fun listApps(): List<UiApp>
     suspend fun deviceAction(action: UiDeviceAction, candidate: String? = null)
@@ -173,9 +176,15 @@ data class UiState(
     val visibleDiagramKey: String? = null,
     val visibleDiagramDeviceId: String? = null,
     val devicesLoaded: Boolean = false,
+    val joyConRumbleStatus: Map<String, UiJoyConRumbleStatus> = emptyMap(),
 ) {
     val accessibilityReady get() = accessibility == AccessibilityStatus.CONNECTED
 }
+
+data class UiJoyConRumbleStatus(
+    val available: Boolean = false,
+    val message: String? = null,
+)
 
 enum class AccessibilityStatus(val label: String, val action: String, val waiting: Boolean = false) {
     CHECKING("正在检查", "检查中", true),

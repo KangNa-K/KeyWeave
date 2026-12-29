@@ -109,6 +109,7 @@ internal data class MappingDraft(
     val prefix: InputControl.Key? = null,
     val tourBoxPrefix: InputControl.TourBox? = null,
     val enabled: Boolean = true,
+    val feedbackLabel: String = "",
     val kind: ActionKind = ActionKind.KEYS,
     val keys: List<Int> = emptyList(),
     val keyMode: KeyMode = if (control?.isRotation == true) KeyMode.TAP else KeyMode.KEYBOARD,
@@ -372,7 +373,8 @@ internal data class MappingDraft(
         val selectedDeviceId = requireNotNull(deviceId)
         val drafts = activeOutputs.map { load(it) }
         val rule = Rule(id, selectedDeviceId, requireNotNull(trigger), packageName, drafts.first().action(), enabled,
-            preset = original?.preset, sendMode = sendMode, extraActions = drafts.drop(1).map { it.action() })
+            preset = original?.preset, sendMode = sendMode, extraActions = drafts.drop(1).map { it.action() },
+            feedbackLabel = feedbackLabel.trim().takeIf { it.isNotEmpty() })
         val updated = config.changeProfile(profileId) { profile ->
             for (item in drafts) {
                 if (item.kind != ActionKind.MENU && item.kind != ActionKind.WHEEL &&
@@ -448,6 +450,7 @@ internal data class MappingDraft(
                 prefix = rule.trigger.prefix,
                 tourBoxPrefix = rule.trigger.tourBoxPrefix,
                 enabled = rule.enabled,
+                feedbackLabel = rule.feedbackLabel.orEmpty(),
                 sendMode = rule.sendMode,
             )
             return withAction(draft, rule.action, menus, hidSettings).copy(

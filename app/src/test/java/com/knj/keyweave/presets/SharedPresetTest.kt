@@ -238,4 +238,14 @@ class SharedPresetTest {
             SharedPreset.read(ByteArray(ConfigStore.MAX_CONFIG_BYTES + 1).inputStream())
         }
     }
+
+    @Test fun feedbackLabelSurvivesPresetExportAndImport() {
+        val namedRule = rule(29, stroke).copy(feedbackLabel = "画布平移")
+        val sourceProfile = profile.copy(rules = listOf(namedRule))
+        val shared = SharedPreset.from(sourceProfile, app, device.id)
+        val restored = SharedPreset.decode(shared.encode { "Space" }.decodeToString())
+            .appendTo(MappingConfig(), device, template = false)
+
+        assertEquals("画布平移", restored.activeProfile.rules.single().feedbackLabel)
+    }
 }

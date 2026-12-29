@@ -103,6 +103,23 @@ class ConfigStoreTest {
         assertEquals(config, restored)
     }
 
+    @Test fun ruleFeedbackLabelRoundTripsAndMissingLabelsRemainUnset() {
+        val device = DeviceIdentity("pad", "Keyboard", Transport.HID)
+        val rule = Rule(
+            "space", device.id, Trigger(InputControl.Key(62)), action = OutputAction.KeyStroke(listOf(62)),
+            feedbackLabel = "画布平移",
+        )
+        val config = MappingConfig(profiles = listOf(Profile(
+            "default", "Keys", devices = listOf(device), rules = listOf(rule),
+        )))
+
+        assertEquals(rule, ConfigStore.decode(ConfigStore.encode(config)).activeProfile.rules.single())
+
+        val oldRule = rule.copy(feedbackLabel = null)
+        val oldConfig = config.copy(profiles = listOf(config.activeProfile.copy(rules = listOf(oldRule))))
+        assertEquals(oldRule, ConfigStore.decode(ConfigStore.encode(oldConfig)).activeProfile.rules.single())
+    }
+
     @Test fun menuRoundTripAndValidation() {
         val entry = MenuEntry("entry", "末格", action = OutputAction.System(SystemAction.BACK), slot = 23)
         fun config(vararg items: MenuEntry) = MappingConfig(profiles = listOf(Profile(

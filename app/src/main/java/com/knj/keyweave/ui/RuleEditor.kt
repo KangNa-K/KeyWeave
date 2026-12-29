@@ -137,12 +137,11 @@ internal fun EditorPanel(
     val requiresKeyboard = draft.activeOutputs.any {
         it.kind == ActionKind.KEYS || it.kind == ActionKind.MACRO || it.kind == ActionKind.Q36_MOTION_DIAL
     }
-    ManagementPanel(modifier.fillMaxSize().imePadding()) { corners ->
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+    ManagementPanel(modifier.fillMaxSize()) { corners ->
+        BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
             val fontScale = LocalDensity.current.fontScale
             val effectiveHeight = maxHeight.value / fontScale
             val compact = maxWidth.value / fontScale < 460f
-            val scrollHeader = effectiveHeight < if (compact || binding) 600f else 480f
             val scrollIssue = effectiveHeight < 240f
             val capture = if (binding && draft.kind == ActionKind.KEYS) {
                 remember(draft.id, draft.outputIndex, draft.sendMode, draft.otherOutputs.size) { OutputShortcutKeyCapture() }
@@ -157,20 +156,18 @@ internal fun EditorPanel(
                 if (fallback != null) SupportingText("停用后继承全局 · ${fallback.outputLabel(LocalMenus.current)}", maxLines = 2)
             }
 
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!scrollHeader) {
-                    header()
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
+            Column(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    // Keep the text field in the same composition as the viewport resizes.
+                    header()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     if (scrollIssue && issue != null) RuleEditorIssue(issue)
-                    if (scrollHeader) {
-                        header()
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
                     if (draft.sendMode == SendMode.AB || draft.sendMode == SendMode.ROTATION) {
                         SendModeEditor(draft, ready, showModes = false, onChange)
                     }
@@ -425,6 +422,15 @@ private fun BindingEditorHeader(
         } else {
             SupportingText("$trigger · $scopeName", maxLines = 2)
         }
+        OutlinedTextField(
+            value = draft.feedbackLabel,
+            onValueChange = { onChange(draft.copy(feedbackLabel = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = ready,
+            label = { Text("触发提示名称") },
+            placeholder = { Text("留空时自动显示动作名称") },
+            singleLine = true,
+        )
         if (capture != null) {
             Text("当前输出 · ${draft.keys.shortcutLabel()}", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary)

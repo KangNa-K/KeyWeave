@@ -32,6 +32,7 @@ class MappingOverviewGestureDetailTest {
             deviceId = device.id,
             trigger = Trigger(InputControl.Key(KeyEvent.KEYCODE_F1)),
             action = OutputAction.System(SystemAction.BACK),
+            feedbackLabel = "返回画布",
         )
         val selected = mutableStateOf<String?>(null)
         var requested: Pair<Trigger, RuleRow?>? = null
@@ -57,6 +58,7 @@ class MappingOverviewGestureDetailTest {
 
         compose.onNodeWithText("F1").performClick()
         compose.onNodeWithContentDescription("按下 · 编辑绑定").assertIsDisplayed()
+        compose.onNodeWithText("返回画布").assertIsDisplayed()
         compose.onNodeWithText("添加双击动作").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("添加长按动作").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {

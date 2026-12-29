@@ -48,6 +48,43 @@ class HidSettingsTest {
         }
     }
 
+    @Test fun joyConRumbleDefaultsForLegacySettingsAndPersistsPerDevice() {
+        val old = ConfigStore.decode("""{"version":5,"hidSettings":{"pad":{"mode":"SCAN_CODE"}}}""")
+        assertEquals(JoyConRumbleSettings(), old.hidSettings.getValue(pad.id).joyConRumble)
+
+        val left = DeviceIdentity("joycon-left", "Left Joy-Con", Transport.HID)
+        val right = DeviceIdentity("joycon-right", "Right Joy-Con", Transport.HID)
+        val leftRumble = JoyConRumbleSettings(
+            enabled = true,
+            intensity = JoyConRumbleIntensity.LIGHT,
+            durationMs = JoyConRumbleSettings.MIN_DURATION_MS,
+        )
+        val rightRumble = JoyConRumbleSettings(
+            enabled = false,
+            intensity = JoyConRumbleIntensity.STRONG,
+            durationMs = JoyConRumbleSettings.MAX_DURATION_MS,
+        )
+        val config = MappingConfig(hidSettings = mapOf(
+            left.id to HidSettings(joyConRumble = leftRumble),
+            right.id to HidSettings(joyConRumble = rightRumble),
+        ))
+
+        val restored = ConfigStore.decode(ConfigStore.encode(config))
+        assertEquals(leftRumble, restored.hidSettings.getValue(left.id).joyConRumble)
+        assertEquals(rightRumble, restored.hidSettings.getValue(right.id).joyConRumble)
+    }
+
+    @Test fun joyConRumbleDurationValidatesItsSupportedRange() {
+        JoyConRumbleSettings(durationMs = JoyConRumbleSettings.MIN_DURATION_MS).validate()
+        JoyConRumbleSettings(durationMs = JoyConRumbleSettings.MAX_DURATION_MS).validate()
+        assertThrows(IllegalArgumentException::class.java) {
+            HidSettings(joyConRumble = JoyConRumbleSettings(durationMs = JoyConRumbleSettings.MIN_DURATION_MS - 1)).validate()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HidSettings(joyConRumble = JoyConRumbleSettings(durationMs = JoyConRumbleSettings.MAX_DURATION_MS + 1)).validate()
+        }
+    }
+
     @Test fun q36InputToggleRoundTripsWithExistingCalibrationAndMotionSettings() {
         val settings = slots.copy(
             gyro = GyroSettings(enabled = true, wheelButtonCode = 106),

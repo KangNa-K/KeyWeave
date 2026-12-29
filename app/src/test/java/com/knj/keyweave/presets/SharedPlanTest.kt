@@ -103,6 +103,20 @@ class SharedPlanTest {
         assertEquals(file.reminders, roundTrip(SharedPlan.from(imported)).reminders)
     }
 
+    @Test fun feedbackLabelSurvivesSharedPlanRoundTripAndImport() {
+        val named = local.copy(feedbackLabel = "画布平移")
+        val original = profile.copy(
+            devices = listOf(keyboard),
+            rules = listOf(named),
+            menus = listOf(wheel),
+            scopedPlans = emptyList(),
+        )
+        val file = roundTrip(SharedPlan.from(original))
+        val imported = file.importInto(MappingConfig(), listOf(keyboard), "导入方案")
+
+        assertEquals("画布平移", imported.activeProfile.rules.single().feedbackLabel)
+    }
+
     @Test fun inactiveAbTouchesKeepSeparateTasksUntilEachSlotIsReplaced() {
         val ab = alternate.copy(action = touch, sendMode = SendMode.AB, extraActions = listOf(touch))
         val inactive = group.plans.first().copy(rules = listOf(ab))

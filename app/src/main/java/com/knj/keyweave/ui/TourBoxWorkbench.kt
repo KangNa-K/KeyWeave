@@ -849,6 +849,11 @@ internal fun BindingActionSlot(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(gesture.label(), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (row != null) {
+                        row.displayRule.feedbackLabel?.takeIf { it.isNotBlank() }?.let { label ->
+                            Text(label, style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
                         RuleOutput(row.displayRule)
                         status?.let { SupportingText(it) }
                     } else if (ready) {

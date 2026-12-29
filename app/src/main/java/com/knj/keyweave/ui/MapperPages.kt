@@ -171,7 +171,17 @@ internal fun DevicesPage(
     var calibrating by remember { mutableStateOf<DeviceIdentity?>(null) }
     if (host != null) calibrating?.let { device ->
         key(device.id) {
-            HidDialog(host, state, device, connected.any { it.id == device.id }) { calibrating = null }
+            val rumbleStatus = state.joyConRumbleStatus[device.id]
+            HidDialog(
+                host = host,
+                state = state,
+                device = device,
+                connected = connected.any { it.id == device.id },
+                rumbleAvailable = rumbleStatus?.available == true,
+                rumbleStatus = rumbleStatus?.message,
+                onTestRumble = host::testJoyConRumble,
+                dismiss = { calibrating = null },
+            )
         }
     }
 

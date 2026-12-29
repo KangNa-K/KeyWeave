@@ -6,12 +6,18 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import com.knj.keyweave.model.HidDiagram
+import com.knj.keyweave.model.JoyConRumbleIntensity
 import com.knj.keyweave.model.joyConControls
 import java.io.Closeable
 import java.io.File
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import kotlin.concurrent.thread
 
 /** Read only rail buttons missing from the driver's EV_KEY capability list. */
 internal class JoyConRails(right: Boolean, keys: Set<Int>) {
@@ -67,15 +73,22 @@ internal fun joyConMotion(report: ByteArray, size: Int, right: Boolean, timestam
     return true
 }
 
-/** Fallback for Bluetooth HID hosts that expose a permitted hidraw fd but no IMU input node. */
+/** Shared Bluetooth HID session for raw motion and rumble. */
 internal class JoyConHidReader private constructor(
+    private val instance: String,
     private val node: String,
     private val fd: FileDescriptor,
     private val writable: Boolean,
-) : Closeable {
+) {
     companion object {
-        private val active = mutableSetOf<String>()
+        private const val ENABLE_RUMBLE: Byte = 0x48
+        private const val MIN_PULSE_INTERVAL_MS = 60L
+        private val active = mutableMapOf<String, JoyConHidReader>()
         private val nodeName = Regex("hidraw[0-9]+")
+        private val stopTimer = ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "keyweave-joycon-stop").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+        private val neutral = byteArrayOf(0, 1, 64, 64, 0, 1, 64, 64)
 
         private fun nodeFor(instance: String): String? = File("/sys/class/hidraw").listFiles()?.singleOrNull {
             nodeName.matches(it.name) && sysfsClassTarget(it) == "$instance/hidraw/${it.name}"
@@ -110,10 +123,15 @@ internal class JoyConHidReader private constructor(
         }
 
         @Synchronized
-        fun open(instance: String): JoyConHidReader? {
+        fun open(instance: String): Lease? {
             if (!instance.substringAfterLast('/').startsWith("0005:")) return null
             val node = runCatching { nodeFor(instance) }.getOrNull() ?: return null
-            if (node in active) return null
+            val existing = active[instance]
+            if (existing != null) {
+                if (!existing.matches(instance)) return null
+                existing.references++
+                return Lease(existing)
+            }
             val flags = OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW
             val writable = try {
                 Os.open("/dev/$node", OsConstants.O_RDWR or flags, 0)
@@ -121,23 +139,169 @@ internal class JoyConHidReader private constructor(
                 null
             }
             val fd = writable ?: Os.open("/dev/$node", OsConstants.O_RDONLY or flags, 0)
-            active.add(node)
-            return JoyConHidReader(node, fd, writable != null)
+            val reader = JoyConHidReader(instance, node, fd, writable != null)
+            if (!reader.matches(instance)) {
+                Os.close(fd)
+                return null
+            }
+            active[instance] = reader
+            thread(name = "keyweave-joycon-hid", isDaemon = true, block = reader::readReports)
+            return Lease(reader)
+        }
+
+        @Synchronized
+        private fun release(reader: JoyConHidReader) {
+            if (--reader.references != 0) return
+            reader.closeTransport()
+            active.remove(reader.instance)
         }
     }
 
-    fun matches(instance: String) = nodeFor(instance) == node &&
-        Os.fstat(fd).st_rdev == Os.stat("/dev/$node").st_rdev
+    internal class Lease(val reader: JoyConHidReader) : Closeable {
+        private var closed = false
 
+        @Synchronized
+        override fun close() {
+            if (closed) return
+            closed = true
+            release(reader)
+        }
+    }
+
+    @Synchronized
+    fun matches(instance: String): Boolean = available && this.instance == instance && runCatching {
+        nodeFor(instance) == node && Os.fstat(fd).st_rdev == Os.stat("/dev/$node").st_rdev
+    }.getOrDefault(false)
+
+    private var references = 1
+    @Volatile private var available = true
+    private val gyroReports = JoyConGyroReports()
+    private var rumble: Rumble? = null
     private var sequence = 0
-    private var changedMode = false
-    private var enabledImu = false
+    private var rumbleData = neutral
+    private var stopTask: ScheduledFuture<*>? = null
+    private var pulseGeneration = 0L
+    private var lastPulseAt = -MIN_PULSE_INTERVAL_MS
 
-    // Output report 0x01, packet counter, neutral rumble for both motors, subcommand and value.
-    private fun command(id: Byte, value: Byte): Boolean {
-        val packet = ByteArray(49)
-        byteArrayOf(1, (sequence++ and 0x0f).toByte(), 0, 1, 64, 64, 0, 1, 64, 64, id, value).copyInto(packet)
+    @Synchronized
+    private fun writeReport(id: Byte? = null, value: Byte = 0): Boolean {
+        if (!writable || !matches(instance)) return false
+        val packet = joyConOutputReport(sequence++, rumbleData, id, value)
         return Os.write(fd, packet, 0, packet.size) == packet.size
+    }
+
+    private fun readReports() {
+        val poll = arrayOf(StructPollfd().also { it.fd = fd; it.events = OsConstants.POLLIN.toShort() })
+        val report = ByteArray(64)
+        try {
+            while (available) {
+                try {
+                    if (Os.poll(poll, 100) == 0) continue
+                    synchronized(this) {
+                        if (!available || poll[0].revents.toInt() and OsConstants.POLLIN == 0) return
+                        val size = Os.read(fd, report, 0, report.size)
+                        if (size <= 0) return
+                        if (size >= 15 && report[0] == 0x21.toByte() && report[14] == ENABLE_RUMBLE) {
+                            rumble?.acknowledgements?.offer(report[13].toInt() and 0x80 != 0)
+                        } else {
+                            gyroReports.offer(report, size, System.nanoTime())
+                        }
+                    }
+                } catch (error: ErrnoException) {
+                    if (error.errno != OsConstants.EAGAIN && error.errno != OsConstants.EINTR) return
+                }
+            }
+        } finally {
+            synchronized(this) { available = false }
+        }
+    }
+
+    @Synchronized
+    fun openRumble(right: Boolean): Rumble? {
+        if (!available || rumble != null) return null
+        return Rumble(right).also { rumble = it }
+    }
+
+    internal inner class Rumble(private val right: Boolean) : Closeable {
+        val acknowledgements = ArrayBlockingQueue<Boolean>(2)
+        @Volatile private var closed = false
+        private var ready = false
+        @Volatile private var failure: String? = null
+
+        fun observe(emit: (String) -> Unit): String {
+            if (!writable) return "系统拒绝写入 Joy-Con HID 设备"
+            repeat(3) {
+                val sent = synchronized(this@JoyConHidReader) {
+                    if (closed || !available) return "Joy-Con 连接已结束"
+                    runCatching { writeReport(ENABLE_RUMBLE, 1) }.getOrDefault(false)
+                }
+                if (!sent) return "Joy-Con 震动启用命令写入失败"
+                when (acknowledgements.poll(450, MILLISECONDS)) {
+                    false -> return "Joy-Con 拒绝启用震动"
+                    true -> {
+                        synchronized(this@JoyConHidReader) { if (!closed) ready = true }
+                        emit("RUMBLE_READY")
+                        while (!closed && available) {
+                            val message = failure
+                            if (message != null) {
+                                failure = null
+                                emit(message)
+                            }
+                            Thread.sleep(50)
+                        }
+                        return "Joy-Con 震动连接已结束"
+                    }
+                    null -> Unit
+                }
+            }
+            return "Joy-Con 未确认启用震动"
+        }
+
+        fun pulse(intensity: JoyConRumbleIntensity, durationMs: Int, requestedAtMs: Long): Boolean =
+            synchronized(this@JoyConHidReader) {
+                if (!ready || closed || !available) return false
+                val now = SystemClock.elapsedRealtime()
+                if (requestedAtMs !in (now - MIN_PULSE_INTERVAL_MS)..now ||
+                    now - lastPulseAt < MIN_PULSE_INTERVAL_MS || rumbleData !== neutral
+                ) return true
+                lastPulseAt = now
+                rumbleData = joyConRumbleData(right, intensity)
+                if (!runCatching { writeReport() }.getOrDefault(false)) {
+                    stopMotor()
+                    failure = "Joy-Con 震动报告写入失败"
+                    return false
+                }
+                val generation = ++pulseGeneration
+                stopTask = stopTimer.schedule({
+                    synchronized(this@JoyConHidReader) {
+                        if (generation == pulseGeneration && !stopMotor()) {
+                            failure = "Joy-Con 停止震动报告写入失败"
+                        }
+                    }
+                }, durationMs.toLong(), MILLISECONDS)
+                true
+            }
+
+        fun cancel() = synchronized(this@JoyConHidReader) {
+            if (!closed && !stopMotor()) failure = "Joy-Con 停止震动报告写入失败"
+        }
+
+        override fun close(): Unit = synchronized(this@JoyConHidReader) {
+            if (closed) return
+            closed = true
+            stopMotor()
+            rumble = null
+        }
+    }
+
+    private fun stopMotor(): Boolean {
+        ++pulseGeneration
+        stopTask?.cancel(false)
+        stopTask = null
+        if (rumbleData === neutral) return true
+        rumbleData = neutral
+        if (runCatching { writeReport() }.getOrDefault(false)) return true
+        return runCatching { writeReport() }.getOrDefault(false)
     }
 
     private enum class SetupCommand(val id: Byte, val value: Byte, val action: String) {
@@ -146,14 +310,38 @@ internal class JoyConHidReader private constructor(
     }
 
     fun read(right: Boolean, closed: () -> Boolean, emit: (String) -> Unit): String {
-        val poll = arrayOf(StructPollfd().also { it.fd = fd; it.events = OsConstants.POLLIN.toShort() })
-        val report = ByteArray(64)
+        val reports = synchronized(this) { gyroReports.subscribe() }
+            ?: return "Joy-Con 体感已被另一个会话使用"
+        var changedMode = false
+        var enabledImu = false
+        try {
+            return readGyro(reports, right, closed, emit) { setup ->
+                if (setup == SetupCommand.REPORT_MODE) changedMode = true
+                if (setup == SetupCommand.ENABLE_IMU) enabledImu = true
+            }
+        } finally {
+            synchronized(this) {
+                if (enabledImu) runCatching { writeReport(0x40, 0) }
+                val restoringSimpleMode = changedMode && runCatching { writeReport(0x03, 0x3f) }.getOrDefault(false)
+                gyroReports.unsubscribe(restoringSimpleMode)
+            }
+        }
+    }
+
+    private fun readGyro(
+        reports: JoyConGyroReports.Subscription,
+        right: Boolean,
+        closed: () -> Boolean,
+        emit: (String) -> Unit,
+        configured: (SetupCommand) -> Unit,
+    ): String {
         var emptyFrames = 0
         var ready = false
         var pending: SetupCommand? = null
         var attempts = 0
         var retryAt = 0L
         var acknowledged: Boolean? = null
+        var wasInSimpleMode = reports.mayBeInSimpleMode
 
         fun request(next: SetupCommand) {
             pending = next
@@ -162,7 +350,7 @@ internal class JoyConHidReader private constructor(
             acknowledged = null
         }
 
-        while (!closed()) {
+        while (!closed() && available) {
             val setup = pending
             val now = SystemClock.elapsedRealtime()
             if (setup != null && now >= retryAt) {
@@ -176,23 +364,30 @@ internal class JoyConHidReader private constructor(
                     return "Joy-Con ${setup.action}失败：$reason"
                 }
                 val written = try {
-                    command(setup.id, setup.value)
+                    writeReport(setup.id, setup.value)
                 } catch (error: ErrnoException) {
                     if (error.errno != OsConstants.EAGAIN && error.errno != OsConstants.EINTR) {
                         return "Joy-Con 无法${setup.action}：写入手柄命令失败"
                     }
                     false
                 }
-                if (written && setup == SetupCommand.REPORT_MODE) changedMode = true
-                if (written && setup == SetupCommand.ENABLE_IMU) enabledImu = true
+                if (written) configured(setup)
                 attempts++
                 retryAt = now + 450
             }
 
-            if (Os.poll(poll, 100) == 0) continue
-            if (closed() || poll[0].revents.toInt() and OsConstants.POLLIN == 0) break
-            val size = Os.read(fd, report, 0, report.size)
-            if (size <= 0 || closed()) break
+            val frame = reports.frames.poll(100, MILLISECONDS)
+            if (closed() || !available) break
+            if (frame == null) {
+                // Simple reports arrive only on input changes, including after a mode restore.
+                if (wasInSimpleMode && pending == null && !ready) {
+                    if (!writable) return "Joy-Con 体感需要切换报告模式，但系统只允许读取"
+                    request(SetupCommand.REPORT_MODE)
+                }
+                continue
+            }
+            val report = frame.bytes
+            val size = report.size
             if (size >= 15 && report[0] == 0x21.toByte() && report[14] == pending?.id) {
                 acknowledged = report[13].toInt() and 0x80 != 0
             }
@@ -201,8 +396,9 @@ internal class JoyConHidReader private constructor(
                 request(SetupCommand.REPORT_MODE)
             }
             if (size != 49 || report[0] != 0x30.toByte()) continue
+            wasInSimpleMode = false
             if (pending == SetupCommand.REPORT_MODE) pending = null
-            val valid = joyConMotion(report, size, right, System.nanoTime()) { message ->
+            val valid = joyConMotion(report, size, right, frame.timestamp) { message ->
                 if (!ready) {
                     ready = true
                     pending = null
@@ -218,11 +414,68 @@ internal class JoyConHidReader private constructor(
         return "Joy-Con 体感连接已结束"
     }
 
-    override fun close() {
-        // Undo only the temporary changes made during this session, on the same open fd.
-        if (enabledImu) runCatching { command(0x40, 0) }
-        if (changedMode) runCatching { command(0x03, 0x3f) }
+    @Synchronized
+    private fun closeTransport() {
+        rumble?.close()
+        available = false
         runCatching { Os.close(fd) }
-        synchronized(Companion) { active.remove(node) }
     }
 }
+
+/** Accessed under the HID reader lock. Retains the input mode while no gyro session is attached. */
+internal class JoyConGyroReports {
+    data class Frame(val bytes: ByteArray, val timestamp: Long)
+
+    class Subscription(val mayBeInSimpleMode: Boolean) {
+        val frames = ArrayBlockingQueue<Frame>(8)
+    }
+
+    private var subscription: Subscription? = null
+    private var simpleModeObserved = false
+    private var simpleModeRequested = false
+
+    fun subscribe(): Subscription? {
+        if (subscription != null) return null
+        return Subscription(simpleModeObserved || simpleModeRequested).also { subscription = it }
+    }
+
+    fun offer(report: ByteArray, size: Int, timestamp: Long) {
+        if (size == 12 && report[0] == 0x3f.toByte()) simpleModeObserved = true
+        if (size == 49 && report[0] == 0x30.toByte()) {
+            simpleModeObserved = false
+            if (subscription != null) simpleModeRequested = false
+        }
+        val frames = subscription?.frames ?: return
+        val frame = Frame(report.copyOf(size), timestamp)
+        if (!frames.offer(frame)) {
+            frames.poll()
+            frames.offer(frame)
+        }
+    }
+
+    fun unsubscribe(restoringSimpleMode: Boolean) {
+        subscription = null
+        if (restoringSimpleMode) simpleModeRequested = true
+    }
+}
+
+internal fun joyConRumbleData(right: Boolean, intensity: JoyConRumbleIntensity): ByteArray {
+    val motor = when (intensity) {
+        JoyConRumbleIntensity.LIGHT -> byteArrayOf(0, 0x41, 0x40, 0x50)
+        JoyConRumbleIntensity.MEDIUM -> byteArrayOf(0, 0x81.toByte(), 0x40, 0x60)
+        JoyConRumbleIntensity.STRONG -> byteArrayOf(0, 0xc9.toByte(), 0x40, 0x72)
+    }
+    val neutralMotor = byteArrayOf(0, 1, 64, 64)
+    return if (right) neutralMotor + motor else motor + neutralMotor
+}
+
+internal fun joyConOutputReport(sequence: Int, rumble: ByteArray, id: Byte?, value: Byte): ByteArray =
+    ByteArray(49).apply {
+        this[0] = if (id == null) 0x10 else 0x01
+        this[1] = (sequence and 0x0f).toByte()
+        rumble.copyInto(this, destinationOffset = 2)
+        if (id != null) {
+            this[10] = id
+            this[11] = value
+        }
+    }

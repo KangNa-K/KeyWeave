@@ -14,6 +14,7 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +31,7 @@ import com.knj.keyweave.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 internal fun HidMode.title() = when (this) {
     HidMode.USB_BUTTONS -> "USB 直读"
@@ -60,6 +62,7 @@ private enum class HidPage(val title: String, val icon: ImageVector) {
     DIAGNOSTICS("诊断", Icons.Outlined.GraphicEq),
     CALIBRATION("校准", Icons.Outlined.Tune),
     MOTION("体感", Icons.Outlined.ScreenRotation),
+    RUMBLE("震动反馈", Icons.Outlined.Vibration),
     FIRMWARE("固件", Icons.Outlined.Memory),
 }
 
@@ -69,6 +72,8 @@ private enum class Capture { SINGLE, SEQUENCE }
 internal fun HidDialog(
     host: UiHost, state: UiState, device: DeviceIdentity, connected: Boolean,
     initialGyroMenuId: String? = null, initiallyShowGyro: Boolean = false,
+    rumbleAvailable: Boolean = false, rumbleStatus: String? = null,
+    onTestRumble: ((DeviceIdentity, JoyConRumbleSettings) -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     val original = remember { state.config.hidSettings[device.id] ?: HidSettings() }
@@ -94,6 +99,7 @@ internal fun HidDialog(
     val problem = remember(draft) { draft.problem() }
     val editing = !saving && !q36Busy && capture == null && !gyroCapture
     val isQ36K = device.isQ36ProKMode()
+    val isJoyCon = device.joyConLayout() != null
     val lastSlot = if (diagram != null && target <= 16) 16 else if (target <= 128) 128 else 176
 
     fun advance() {
@@ -257,11 +263,12 @@ internal fun HidDialog(
         }
     }
 
-    val pages = remember(initiallyShowGyro, isQ36K) {
+    val pages = remember(initiallyShowGyro, isQ36K, isJoyCon) {
         HidPage.entries.filter { page ->
             when (page) {
                 HidPage.DIAGNOSTICS, HidPage.CALIBRATION -> !initiallyShowGyro
                 HidPage.FIRMWARE -> isQ36K
+                HidPage.RUMBLE -> isJoyCon
                 else -> true
             }
         }
@@ -525,6 +532,21 @@ internal fun HidDialog(
                                     Q36Takeover(draft.q36InputEnabled, editing) { draft = draft.copy(q36InputEnabled = it) }
                                 }
                             }
+                            HidPage.RUMBLE -> {
+                                JoyConRumblePanel(
+                                    settings = draft.joyConRumble,
+                                    connected = connected,
+                                    available = rumbleAvailable,
+                                    status = rumbleStatus,
+                                    editing = editing,
+                                    onChange = { settings ->
+                                        draft = draft.copy(joyConRumble = settings)
+                                        error = null
+                                    },
+                                    onTest = { onTestRumble?.invoke(device, draft.joyConRumble) },
+                                    canTest = onTestRumble != null,
+                                )
+                            }
                             HidPage.FIRMWARE -> FirmwareSettings(
                                 draft.q36Motion, q36Status, connected && editing, ::readQ36Config, ::saveQ36Config,
                             )
@@ -709,6 +731,83 @@ private fun MotionSettings(
                     onChange(gyro.copy(wheelButtonCode = it))
             }
         }
+    }
+}
+
+@Composable
+private fun JoyConRumblePanel(
+    settings: JoyConRumbleSettings,
+    connected: Boolean,
+    available: Boolean,
+    status: String?,
+    editing: Boolean,
+    onChange: (JoyConRumbleSettings) -> Unit,
+    onTest: () -> Unit,
+    canTest: Boolean,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionTitle("震动反馈")
+        Row(
+            Modifier.fillMaxWidth().toggleable(settings.enabled, enabled = editing, role = Role.Switch) { enabled ->
+                onChange(settings.copy(enabled = enabled))
+            },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("启用震动反馈", Modifier.weight(1f))
+            Switch(settings.enabled, onCheckedChange = null, enabled = editing)
+        }
+        SupportingText("按键和摇杆映射触发时震动一次。每只手柄单独保存设置。")
+
+        Text("震动强度", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                JoyConRumbleIntensity.LIGHT to "轻柔",
+                JoyConRumbleIntensity.MEDIUM to "适中",
+                JoyConRumbleIntensity.STRONG to "强烈",
+            ).forEach { (intensity, label) ->
+                FilterChip(
+                    selected = settings.intensity == intensity,
+                    enabled = editing,
+                    onClick = { onChange(settings.copy(intensity = intensity)) },
+                    label = { Text(label) },
+                )
+            }
+        }
+
+        Text("震动时长 " + settings.durationMs + " ms", style = MaterialTheme.typography.labelLarge)
+        Slider(
+            value = settings.durationMs.toFloat(),
+            onValueChange = { duration -> onChange(settings.copy(durationMs = duration.roundToInt())) },
+            enabled = editing,
+            valueRange = JoyConRumbleSettings.MIN_DURATION_MS.toFloat()..JoyConRumbleSettings.MAX_DURATION_MS.toFloat(),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            SupportingText(JoyConRumbleSettings.MIN_DURATION_MS.toString() + " ms")
+            SupportingText(JoyConRumbleSettings.MAX_DURATION_MS.toString() + " ms")
+        }
+
+        FilledTonalButton(
+            enabled = connected && available && editing && canTest,
+            onClick = onTest,
+        ) {
+            Text("测试震动")
+        }
+        val statusMessage = when {
+            !connected -> "手柄未连接 · 无法测试震动"
+            !status.isNullOrBlank() -> status
+            available && canTest -> "已连接 · 震动可用"
+            available -> "已连接 · 测试回调未接入"
+            else -> "已连接 · 震动不可用"
+        }
+        Text(
+            text = statusMessage,
+            color = if (connected && available && canTest) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.error
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

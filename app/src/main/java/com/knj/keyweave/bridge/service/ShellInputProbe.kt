@@ -7,6 +7,7 @@ import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.isMicro
 import com.knj.keyweave.model.JoyConDirections
 import com.knj.keyweave.model.JoyConEdge
+import com.knj.keyweave.model.JoyConRumbleIntensity
 import com.knj.keyweave.model.isLeftJoyCon
 import com.knj.keyweave.model.isRightJoyCon
 import com.knj.keyweave.model.joyConLayout
@@ -46,6 +47,7 @@ internal class ShellInputProbe(
     private val wheelsOnly: Boolean = false,
     private val gyroOnly: Boolean = false,
     private val stickOnly: Boolean = false,
+    private val rumbleRuntimeId: Int? = null,
     private val inputLinks: () -> Map<String, String> = ::inputEventLinks,
     private val launch: (List<String>) -> Process = { ProcessBuilder(it).redirectErrorStream(true).start() },
 ) : Closeable {
@@ -55,6 +57,7 @@ internal class ShellInputProbe(
     private val joyConPresses = ConcurrentHashMap<Int, Long>()
     private var started = false
     @Volatile private var closed = false
+    @Volatile private var rumble: JoyConHidReader.Rumble? = null
 
     @Synchronized
     fun start() {
@@ -72,8 +75,32 @@ internal class ShellInputProbe(
             var reason = "无法唯一确认外接设备的输入节点"
             var handedOff = false
             try {
+                if (rumbleRuntimeId != null) reason = "无法唯一确认当前 Joy-Con 的连接"
                 val startup = timeout.schedule(6000L) { finish("读取输入设备超时") }
                 val target = discover() ?: return@thread
+                if (rumbleRuntimeId != null) {
+                    if (target.readerId != rumbleRuntimeId) return@thread
+                    reason = "当前 Joy-Con 连接未提供可用的蓝牙 HID 节点"
+                    val instance = target.joyConSysfsPath ?: return@thread
+                    val lease = try {
+                        JoyConHidReader.open(instance) ?: return@thread
+                    } catch (_: ErrnoException) {
+                        reason = "系统无法打开 Joy-Con HID 设备"
+                        return@thread
+                    }
+                    lease.use {
+                        val reader = lease.reader
+                        reason = "Joy-Con 连接已变化，请重新连接后再试"
+                        if (discover() != target || !reader.matches(instance) || !startup.cancel()) return@thread
+                        timeout.cancel()
+                        synchronized(this) {
+                            if (closed) return@thread
+                            rumble = reader.openRumble(device.productId == 0x2007)
+                        }
+                        reason = rumble?.use { it.observe(::emit) } ?: "Joy-Con 震动通道已结束或正在使用"
+                    }
+                    return@thread
+                }
                 val nodes = when {
                     joyCon != null -> target.nodes.filter { it.isStickCandidate }
                     stickOnly -> target.nodes.filter { it.isStickCandidate || it.isQ36RelativeStickCandidate }
@@ -84,7 +111,7 @@ internal class ShellInputProbe(
                     reason = "未找到 Joy-Con 体感节点，无法确认手柄的 HID 路径"
                     val instance = target.joyConSysfsPath ?: return@thread
                     reason = "未找到独立体感节点，系统也未开放这只 Joy-Con 的 HID 报告"
-                    val raw = try {
+                    val lease = try {
                         JoyConHidReader.open(instance) ?: return@thread
                     } catch (error: ErrnoException) {
                         if (error.errno == OsConstants.EACCES || error.errno == OsConstants.EPERM) {
@@ -93,7 +120,8 @@ internal class ShellInputProbe(
                         return@thread
                     }
                     reason = "Joy-Con 连接已变化，请重新连接后再试"
-                    raw.use {
+                    lease.use {
+                        val raw = lease.reader
                         if (discover() != target || closed || !raw.matches(instance)) return@thread
                         if (!startup.cancel()) return@thread
                         timeout.cancel()
@@ -316,6 +344,13 @@ internal class ShellInputProbe(
     fun isJoyConHeld(slot: Int, pressedAtNanos: Long): Boolean =
         !closed && joyConPresses[slot] == pressedAtNanos
 
+    fun pulseRumble(level: JoyConRumbleIntensity, durationMs: Int, requestedAtMs: Long): Boolean =
+        !closed && rumble?.pulse(level, durationMs, requestedAtMs) == true
+
+    fun cancelRumble() {
+        rumble?.cancel()
+    }
+
     private fun discover(): HidProbeTarget? {
         val dump = spawn(listOf("/system/bin/dumpsys", "input"))
         val target = dump.inputStream.bufferedReader().use { reader ->
@@ -327,7 +362,7 @@ internal class ShellInputProbe(
         val status = dump.waitFor()
         synchronized(this) { processes.remove(dump) }
         if (status != 0 || target == null) return null
-        if (gyroOnly && device.joyConLayout() != null && target.nodes.none { it.isMotionSensor }) {
+        if (rumbleRuntimeId != null || (gyroOnly && device.joyConLayout() != null && target.nodes.none { it.isMotionSensor })) {
             return target.withJoyConInputLinks(device, inputLinks())
         }
         return target
@@ -343,6 +378,8 @@ internal class ShellInputProbe(
         val active = synchronized(this) {
             if (closed) return
             closed = true
+            rumble?.close()
+            rumble = null
             processes.toList().also { processes.clear() }
         }
         active.forEach { runCatching { it.destroyForcibly() } }

@@ -4,6 +4,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class JoyConMotionTest {
+    @Test fun simpleModeReportCanArriveBeforeGyroSubscribes() {
+        val reports = JoyConGyroReports()
+        val simple = ByteArray(12).also { it[0] = 0x3f }
+        reports.offer(simple, simple.size, 1L)
+        val subscription = checkNotNull(reports.subscribe())
+
+        assertTrue(subscription.mayBeInSimpleMode)
+        assertTrue(subscription.frames.isEmpty())
+        assertNull(reports.subscribe())
+
+        val full = ByteArray(49).also { it[0] = 0x30 }
+        reports.offer(full, full.size, 2L)
+        val frame = checkNotNull(subscription.frames.poll())
+        assertArrayEquals(full, frame.bytes)
+        assertEquals(2L, frame.timestamp)
+        reports.unsubscribe(restoringSimpleMode = false)
+        assertFalse(checkNotNull(reports.subscribe()).mayBeInSimpleMode)
+    }
+
+    @Test fun gyroReopenRemembersModeRestoreWhileRumbleKeepsTransportAlive() {
+        val reports = JoyConGyroReports()
+        assertFalse(checkNotNull(reports.subscribe()).mayBeInSimpleMode)
+        reports.unsubscribe(restoringSimpleMode = true)
+        val full = ByteArray(49).also { it[0] = 0x30 }
+        reports.offer(full, full.size, 1L) // In flight before the restore took effect.
+
+        val subscription = checkNotNull(reports.subscribe())
+        assertTrue(subscription.mayBeInSimpleMode)
+        assertTrue(subscription.frames.isEmpty())
+    }
+
     @Test fun railEdgesUseTheCorrectSideWithoutImuOrDuplicatePresses() {
         for (right in listOf(false, true)) {
             val rails = JoyConRails(right, emptySet())

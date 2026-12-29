@@ -26,4 +26,10 @@ interface IKeyInjection {
     boolean startStick(IBinder client, String descriptor, String deviceName, int vendorId,
                        int productId, IInputProbeListener listener) = 15;
     void stopStick(IInputProbeListener listener) = 16;
+    boolean startJoyConRumble(IBinder client, String descriptor, String deviceName, int vendorId,
+                              int productId, int runtimeId, IInputProbeListener listener) = 19;
+    boolean pulseJoyCon(IBinder client, IInputProbeListener listener, int intensity,
+                        int durationMs, long requestedAtMs) = 20;
+    void cancelJoyConRumble(IBinder client, IInputProbeListener listener) = 21;
+    void stopJoyConRumble(IBinder client, IInputProbeListener listener) = 22;
 }

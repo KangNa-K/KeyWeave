@@ -40,12 +40,13 @@ internal data class SharedRule(
     val preset: PresetOrigin? = null,
     val sendMode: SendMode = SendMode.STANDARD,
     val extraActions: List<OutputAction> = emptyList(),
+    val feedbackLabel: String? = null,
 ) {
     val actions get() = listOf(action) + extraActions
     val pendingTouches get() = actions.mapNotNull { (it as? OutputAction.PendingTouch)?.label }
 
     fun bind(deviceId: String, packageName: String?) =
-        Rule(freshId(), deviceId, trigger, packageName, action, enabled, preset, sendMode, extraActions)
+        Rule(freshId(), deviceId, trigger, packageName, action, enabled, preset, sendMode, extraActions, feedbackLabel)
 
     fun mapActions(transform: (OutputAction) -> OutputAction) =
         copy(action = transform(action), extraActions = extraActions.map(transform))
@@ -72,7 +73,7 @@ internal data class SharedRule(
     }
 }
 
-internal fun Rule.shared() = SharedRule(trigger, action, enabled, preset, sendMode, extraActions)
+internal fun Rule.shared() = SharedRule(trigger, action, enabled, preset, sendMode, extraActions, feedbackLabel)
 
 internal fun List<SharedRule>.menuIds() = flatMap { it.actions }
     .mapNotNull { (it as? OutputAction.OpenMenu)?.menuId }.toSet()
