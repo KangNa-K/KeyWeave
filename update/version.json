@@ -1,8 +1,8 @@
 {
-  "versionCode": 76,
-  "versionName": "1.9.12",
-  "sha256": "02d229a92edeca8df32a0c18eca942304493aab310a7b7dd9b0e43a1ad2a5751",
-  "size": 2517983,
-  "notes": "# KeyWeave 1.9.12\n\n- Joy-Con 默认使用「清脆刻度」震动。首次输出稍重，连发和体感旋钮的后续输出更轻、更短。\n- 左右手柄可分别关闭震动、调节强度或选用自定义时长。震动设置支持用当前选项测试单击与连发。\n- 修复单击与双击共用按键时首拍漏震，以及多个映射共用输出键时重复震动的问题。连发震动跟随实际发送的按键事件。\n\n## 完整对应源码\n\nKeyWeave 1.9.12 源码按 GPL-3.0-or-later 许可发布：https://github.com/KangNa-K/KeyWeave/tree/source-v1.9.12\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/962038932"
+  "versionCode": 77,
+  "versionName": "1.9.13",
+  "sha256": "488a58cf1dc5dd1b92846b460663626aa9e9afc91f31cb25f861a3408871dd18",
+  "size": 2517883,
+  "notes": "# KeyWeave 1.9.13\n\n- 修复 8BitDo Micro 在映射总览中同时按住两个实体按键时未打开组合键详情的问题。宽屏现在会在右侧显示该组合，松开按键后可以继续添加或编辑绑定。\n\n## 完整对应源码\n\nKeyWeave 1.9.13 源码按 GPL-3.0-or-later 许可发布：https://github.com/KangNa-K/KeyWeave/tree/source-v1.9.13\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/963093523"
 }
