@@ -2,6 +2,10 @@
 .kotlin/
 .idea/
 **/build/
+*.apk
+*.apk.idsig
+*.apks
+*.aab
 local.properties
 signing.properties
 *.jks
