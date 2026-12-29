@@ -272,8 +272,7 @@ internal fun MappingOverview(
         if (signal.sequence == lastPhysicalSequence) return@LaunchedEffect
         lastPhysicalSequence = signal.sequence
         val device = pad ?: return@LaunchedEffect
-        if (!physicalSelectionEnabled || (diagram != DeviceDiagram.Q36Pro && diagram !is DeviceDiagram.JoyCon) ||
-            !showPad || !ready || !captureReady || editorContent != null ||
+        if (!physicalSelectionEnabled || !showPad || !ready || !captureReady || editorContent != null ||
             signal.deviceId != device.id || !signal.down || signal.repeat
         ) return@LaunchedEffect
 
@@ -281,7 +280,12 @@ internal fun MappingOverview(
         val held = signal.heldKeys.mapNotNull { device.resolveHidKey(settings, it) }.distinct()
         if (control !in held) return@LaunchedEffect
         val prefixes = held.filterNot { it == control }
-        if (prefixes.size > 1) return@LaunchedEffect
+        val opensDetails = when (diagram) {
+            DeviceDiagram.Micro -> prefixes.size == 1
+            DeviceDiagram.Q36Pro, is DeviceDiagram.JoyCon -> prefixes.size <= 1
+            else -> false
+        }
+        if (!opensDetails) return@LaunchedEffect
 
         val trigger = Trigger(control, prefix = prefixes.singleOrNull())
         val entry = device.padEntry(trigger)

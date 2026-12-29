@@ -58,6 +58,53 @@ class MicroDiagramTest {
         compose.onNodeWithText("最近输入 · A · 扫描码 304").assertIsDisplayed()
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun physicalChordOpensRightPaneAndAddsBothKeysToBinding() {
+        val device = DeviceIdentity("pad", "8BitDo Micro gamepad", Transport.HID, 0x2dc8, 0x9020)
+        val y = InputControl.Key(0, 308)
+        val x = InputControl.Key(0, 307)
+        val selected = mutableStateOf<String?>(null)
+        val recentInput = mutableStateOf<UiHidSignal?>(null)
+        val recentPress = mutableStateOf<UiHidSignal?>(null)
+        var chosen: Trigger? = null
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(1280.dp, 800.dp))) {
+                KeyWeaveManagementTheme {
+                    MappingOverview(
+                        entries = emptyList(), devices = mapOf(device.id to device), selectedId = selected.value,
+                        ready = true, captureReady = true, capturing = false, pad = device,
+                        recentInput = recentInput.value, recentPress = recentPress.value,
+                        onSelect = { selected.value = it }, onCapture = {}, onBinding = { _, trigger, _ ->
+                            chosen = trigger
+                        },
+                    )
+                }
+            }
+        }
+
+        val first = UiHidSignal(device.id, y, down = true, repeat = false, sequence = 1)
+        compose.runOnIdle {
+            recentInput.value = first
+            recentPress.value = first
+        }
+        compose.onNodeWithTag("microLabel:8").assertIsSelected()
+        compose.onNodeWithContentDescription("返回映射总览").assertDoesNotExist()
+
+        val chord = first.copy(key = x, sequence = 2, heldScans = setOf(307, 308), heldKeys = setOf(y, x))
+        compose.runOnIdle {
+            recentInput.value = chord.copy(down = false, sequence = 3, heldScans = emptySet(), heldKeys = emptySet())
+            recentPress.value = chord
+        }
+        val diagram = compose.onNodeWithTag("microDevice").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val detail = compose.onNodeWithText("Y → X").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Combination detail should open to the right of the device diagram", detail.left > diagram.right)
+        compose.onNodeWithContentDescription("按下 · 添加绑定").performClick()
+        compose.runOnIdle {
+            assertEquals(308, chosen?.prefix?.scanCode)
+            assertEquals(307, (chosen?.control as? InputControl.Key)?.scanCode)
+        }
+    }
+
     @Test fun sidebarPreviewsBoundKeyAndOpensDetails() {
         showMicroWithBoundA()
         for (slot in 1..16) compose.onNodeWithTag("microLabel:$slot").assertHasClickAction()

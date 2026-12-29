@@ -193,6 +193,7 @@ class Q36ProDiagramTest {
         val joyCon = DeviceIdentity("joycon", "Nintendo Switch Left Joy-Con", Transport.HID)
         val key = InputControl.Key(KeyEvent.KEYCODE_DPAD_RIGHT, 547)
         val settings = HidSettings(bindings = listOf(PhysicalControl(4, key)))
+        val expectedSelection = joyCon.padEntry(slotKey(4)).id
         val selected = mutableStateOf<String?>(null)
         val recentInput = mutableStateOf<UiHidSignal?>(null)
         val recentPress = mutableStateOf<UiHidSignal?>(null)
@@ -213,11 +214,11 @@ class Q36ProDiagramTest {
             recentPress.value = down
         }
         compose.onNodeWithContentDescription("返回映射总览").assertIsDisplayed()
-        compose.runOnIdle { assertEquals(joyCon.padEntry(key).id, selected.value) }
+        compose.runOnIdle { assertEquals(expectedSelection, selected.value) }
 
         compose.runOnIdle { recentInput.value = down.copy(down = false, heldKeys = emptySet(), sequence = 2) }
         compose.onNodeWithContentDescription("返回映射总览").assertIsDisplayed()
-        compose.runOnIdle { assertEquals(joyCon.padEntry(key).id, selected.value) }
+        compose.runOnIdle { assertEquals(expectedSelection, selected.value) }
     }
 
     @Test fun calibratedStickClickHighlightsAndOpensItsBinding() {
