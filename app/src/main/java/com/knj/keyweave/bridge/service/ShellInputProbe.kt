@@ -10,6 +10,7 @@ import com.knj.keyweave.model.JoyConEdge
 import com.knj.keyweave.model.isLeftJoyCon
 import com.knj.keyweave.model.isRightJoyCon
 import com.knj.keyweave.model.joyConLayout
+import com.knj.keyweave.model.supportsJoyConSleep
 import java.io.BufferedReader
 import java.io.Closeable
 import java.io.File
@@ -57,6 +58,7 @@ internal class ShellInputProbe(
     private var started = false
     @Volatile private var closed = false
     @Volatile private var rumble: JoyConHidReader.Rumble? = null
+    @Volatile private var idleSleep: JoyConIdleSleep? = null
 
     @Synchronized
     fun start() {
@@ -191,6 +193,18 @@ internal class ShellInputProbe(
                 val paths = selectedNodes.joinToString { it.path }
                 if (!gyroOnly && !stickOnly) {
                     if (joyCon != null) {
+                        val anchor = selectedNodes.singleOrNull()
+                        val runtimeId = target.readerId
+                        val instance = target.joyConSysfsPath
+                        if (device.supportsJoyConSleep && anchor?.bus == "0005" && runtimeId != null && instance != null) {
+                            synchronized(this) {
+                                if (closed) return@thread
+                                idleSleep = JoyConIdleSleep(runtimeId, instance, isStillConnected = {
+                                    !closed && sysfsClassTarget(File("/sys/class/input", anchor.path.substringAfterLast('/')))
+                                        ?.startsWith("$instance/input/") == true
+                                }) { message -> emit("JOY_SLEEP:$message") }
+                            }
+                        }
                         emit("JOY:READY")
                         rails?.let { startRails(target.joyConSysfsPath, it) }
                     } else if (wheelsOnly && device.isMicro) emit("MICRO:READY")
@@ -257,6 +271,7 @@ internal class ShellInputProbe(
                 val directions = JoyConDirections()
                 val onPair: ((Boolean, Float, Float) -> Unit)? = joyCon?.let { layout ->
                     { right, x, y ->
+                        idleSleep?.stick(right, x, y)
                         val useRight = layout.isRightJoyCon || (!layout.isLeftJoyCon && right)
                         if (additionalStickPairs.isEmpty() || right == useRight) {
                             directions.update(useRight, x, y) { slot, down ->
@@ -266,6 +281,9 @@ internal class ShellInputProbe(
                     }
                 }
                 val stick = stickAxes?.let { StickFrames(it, ::emit, stickAxisCodes, additionalStickPairs, onPair) }
+                if (idleSleep != null) {
+                    stick?.initialSample()?.let { (x, y) -> idleSleep?.stick(stickAxisCodes[0] == 3, x, y) }
+                }
                 val relative = relativeStick.takeIf { it }?.let { RelativeStickFrames(::emit) }
                 var gyroReady = false
                 val gyro = gyroAxes?.let { axes ->
@@ -289,6 +307,11 @@ internal class ShellInputProbe(
                 while (!closed) {
                     val line = reader.readLine() ?: break
                     if (stick != null || relative != null) {
+                        if (line.startsWith("0001 ") && line.length == 18) {
+                            val code = line.substring(5, 9).toIntOrNull(16)
+                            val value = line.substring(10).toIntOrNull(16)
+                            if (code != null && value != null) idleSleep?.key(code, value)
+                        }
                         wheels?.accept(line)
                         val accepted = stick?.accept(line) ?: relative!!.accept(line)
                         if (!accepted) {
@@ -350,6 +373,16 @@ internal class ShellInputProbe(
         rumble?.cancel()
     }
 
+    fun configureJoyConSleep(runtimeId: Int, idleMinutes: Int, inUse: Boolean) {
+        if (closed || !device.supportsJoyConSleep) return
+        val sleep = idleSleep
+        if (sleep != null && sleep.runtimeId == runtimeId) {
+            sleep.configure(idleMinutes, inUse)
+        } else if (idleMinutes > 0) {
+            emit("JOY_SLEEP:无法确认此 Joy-Con 的蓝牙 HID 节点")
+        }
+    }
+
     private fun discover(): HidProbeTarget? {
         val dump = spawn(listOf("/system/bin/dumpsys", "input"))
         val target = dump.inputStream.bufferedReader().use { reader ->
@@ -363,6 +396,9 @@ internal class ShellInputProbe(
         if (status != 0 || target == null) return null
         if (rumbleRuntimeId != null || (gyroOnly && device.joyConLayout() != null && target.nodes.none { it.isMotionSensor })) {
             return target.withJoyConInputLinks(device, inputLinks())
+        }
+        if (wheelsOnly && device.supportsJoyConSleep) {
+            return target.withJoyConInputLinks(device, inputLinks(), includeImu = false) ?: target
         }
         return target
     }
@@ -381,6 +417,7 @@ internal class ShellInputProbe(
             rumble = null
             processes.toList().also { processes.clear() }
         }
+        idleSleep?.close()
         active.forEach { runCatching { it.destroyForcibly() } }
         onClosed()
         if (message != null) runCatching { update(message, true) }

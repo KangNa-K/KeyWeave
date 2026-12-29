@@ -48,6 +48,18 @@ class HidSettingsTest {
         }
     }
 
+    @Test fun joyConSleepIsOptInAndPersistsPerDevice() {
+        val old = ConfigStore.decode("""{"version":5,"hidSettings":{"left":{"mode":"SCAN_CODE"}}}""")
+        assertEquals(JoyConSleepSettings(enabled = false, idleMinutes = 10), old.hidSettings.getValue("left").joyConSleep)
+        val left = HidSettings(joyConSleep = JoyConSleepSettings(enabled = true, idleMinutes = 5))
+        val right = HidSettings(joyConSleep = JoyConSleepSettings(enabled = true, idleMinutes = 30))
+        val updated = old.copy(hidSettings = mapOf("left" to left, "right" to right))
+        assertEquals(updated.hidSettings, ConfigStore.decode(ConfigStore.encode(updated)).hidSettings)
+        assertThrows(IllegalArgumentException::class.java) {
+            HidSettings(joyConSleep = JoyConSleepSettings(enabled = true, idleMinutes = 1)).validate()
+        }
+    }
+
     @Test fun joyConRumbleDefaultsForLegacySettingsAndPersistsPerDevice() {
         val old = ConfigStore.decode("""{"version":5,"hidSettings":{"pad":{"mode":"SCAN_CODE"}}}""")
         assertEquals(JoyConRumbleSettings(), old.hidSettings.getValue(pad.id).joyConRumble)

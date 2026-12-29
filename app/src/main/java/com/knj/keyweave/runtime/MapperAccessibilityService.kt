@@ -21,7 +21,10 @@ class MapperAccessibilityService : AccessibilityService() {
         private set
 
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { runtime.onFocusEvent() }
+        override fun onReceive(context: Context, intent: Intent) {
+            runtime.onFocusEvent()
+            if (intent.action == Intent.ACTION_SCREEN_ON) runtime.reevaluateJoyConSleepOnWake()
+        }
     }
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

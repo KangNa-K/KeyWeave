@@ -37,4 +37,6 @@ interface IKeyInjection {
                         int durationMs, long requestedAtMs) = 20;
     void cancelJoyConRumble(IBinder client, IInputProbeListener listener) = 21;
     void stopJoyConRumble(IBinder client, IInputProbeListener listener) = 22;
+    void configureJoyConSleep(IBinder client, IInputProbeListener listener, int runtimeId,
+                              int idleMinutes, boolean inUse) = 23;
 }

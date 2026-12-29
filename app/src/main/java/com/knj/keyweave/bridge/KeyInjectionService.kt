@@ -9,6 +9,7 @@ import com.knj.keyweave.bridge.service.ShellStylusReader
 import com.knj.keyweave.bridge.IKeyInjection.KEY_OUTPUT_FAILED
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.JoyConRumbleSettings
+import com.knj.keyweave.model.JoyConSleepSettings
 import com.knj.keyweave.model.Transport
 
 class KeyInjectionService : IKeyInjection.Stub() {
@@ -134,6 +135,17 @@ class KeyInjectionService : IKeyInjection.Stub() {
     @Synchronized
     override fun stopJoyConRumble(client: IBinder, listener: IInputProbeListener) {
         if (client == this.client) rumbleSessions[listener.asBinder()]?.close()
+    }
+
+    override fun configureJoyConSleep(
+        client: IBinder, listener: IInputProbeListener, runtimeId: Int, idleMinutes: Int, inUse: Boolean,
+    ) {
+        if (idleMinutes != 0 && idleMinutes !in JoyConSleepSettings.durations) return
+        val stream = synchronized(this) {
+            if (client != this.client || !client.isBinderAlive) return
+            wheels[listener.asBinder()]
+        }
+        stream?.configureJoyConSleep(runtimeId, idleMinutes, inUse)
     }
 
     private fun stopReaders() {

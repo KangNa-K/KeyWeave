@@ -122,6 +122,20 @@ data class PhysicalControl(val slot: Int, val signal: InputControl.Key) {
 }
 
 @Serializable
+data class JoyConSleepSettings(
+    val enabled: Boolean = false,
+    val idleMinutes: Int = 10,
+) {
+    internal fun validate() {
+        require(idleMinutes in durations) { "无效的 Joy-Con 自动休眠时间" }
+    }
+
+    companion object {
+        internal val durations = listOf(5, 10, 15, 30)
+    }
+}
+
+@Serializable
 data class HidSettings(
     val mode: HidMode = HidMode.AUTO,
     val bindings: List<PhysicalControl> = emptyList(),
@@ -130,10 +144,12 @@ data class HidSettings(
     val q36Motion: Q36MotionSettings = Q36MotionSettings(),
     val q36InputEnabled: Boolean = true,
     val joyConRumble: JoyConRumbleSettings = JoyConRumbleSettings(),
+    val joyConSleep: JoyConSleepSettings = JoyConSleepSettings(),
 ) {
     fun validate() {
         gyro.validate()
         joyConRumble.validate()
+        joyConSleep.validate()
         q36Motion.validate()
         require(bindings.size <= MAX_SLOT && bindings.distinctBy { it.slot }.size == bindings.size) { "实体键位重复" }
         val scans = mutableSetOf<Int>()

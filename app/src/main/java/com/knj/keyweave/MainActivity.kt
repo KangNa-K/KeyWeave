@@ -218,6 +218,7 @@ class MainActivity : ComponentActivity(), UiHost {
                 .combine(runtime.hidSignal) { state, signal -> state.copy(hidSignal = signal) }
                 .combine(runtime.recentHidPress) { state, signal -> state.copy(recentHidPress = signal) }
                 .combine(runtime.joyConFeedback.status) { state, status -> state.copy(joyConRumbleStatus = status) }
+                .combine(runtime.joyConSleepStatus) { state, status -> state.copy(joyConSleepStatus = status) }
                 .collect { mutableState.value = it }
         }
     }

@@ -6,6 +6,7 @@ import android.os.IBinder
 import android.os.Looper
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.supportsJoyConSleep
 import com.knj.keyweave.runtime.isHidDeviceSource
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,6 +35,8 @@ internal class InputProbe(
     private var runtimeId: Int? = null
     private var job: Job? = null
     private var detach: (() -> Unit)? = null
+    private val joyConSleep = MutableStateFlow(JoyConSleep(0, false, 0))
+    private data class JoyConSleep(val idleMinutes: Int, val inUse: Boolean, val wakeCount: Int)
     private val listener = object : IInputProbeListener.Stub() {
         override fun onUpdate(message: String, finished: Boolean) {
             handler.post {
@@ -40,6 +45,13 @@ internal class InputProbe(
         }
     }
     val listenerToken: IBinder get() = listener.asBinder()
+
+    fun configureJoyConSleep(idleMinutes: Int, inUse: Boolean, onWake: Boolean) {
+        joyConSleep.update { previous ->
+            val wakeCount = if (onWake) previous.wakeCount + 1 else previous.wakeCount
+            JoyConSleep(idleMinutes, inUse, wakeCount)
+        }
+    }
 
     fun start(scope: CoroutineScope, bridge: IKeyInjection?, lock: Mutex, onClose: () -> Unit) {
         detach = onClose
@@ -51,6 +63,7 @@ internal class InputProbe(
         } catch (_: Exception) {
             return finish("无法确认外接设备")
         }
+        val expectedRuntimeId = checkNotNull(runtimeId)
         job = scope.launch(Dispatchers.IO) {
             lock.withLock {
                 if (closed) return@withLock
@@ -66,7 +79,20 @@ internal class InputProbe(
                             bridge.startInputProbe(token, device.id, device.name, device.vendorId, device.productId, listener)
                         }
                     }.getOrDefault(false)
-                    if (started) awaitCancellation()
+                    if (started) {
+                        if (wheelsOnly && device.supportsJoyConSleep) {
+                            joyConSleep.collect { settings ->
+                                if (closed) return@collect
+                                runCatching {
+                                    bridge.configureJoyConSleep(
+                                        token, listener, expectedRuntimeId, settings.idleMinutes, settings.inUse,
+                                    )
+                                }.onFailure {
+                                    listener.onUpdate("JOY_SLEEP:Shizuku 休眠通道不可用", false)
+                                }
+                            }
+                        } else awaitCancellation()
+                    }
                 } finally {
                     runCatching {
                         if (stickOnly) bridge.stopStick(listener)

@@ -208,6 +208,6 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
 
     private companion object {
         const val PERMISSION_REQUEST = 5101
-        const val BRIDGE_REVISION = 22
+        const val BRIDGE_REVISION = 23
     }
 }

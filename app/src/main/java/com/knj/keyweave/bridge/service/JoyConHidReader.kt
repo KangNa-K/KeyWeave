@@ -83,6 +83,8 @@ internal class JoyConHidReader private constructor(
 ) {
     companion object {
         private const val ENABLE_RUMBLE: Byte = 0x48
+        private const val CONTROLLER_STATE: Byte = 0x00
+        private const val SET_HCI_STATE: Byte = 0x06
         private val active = mutableMapOf<String, JoyConHidReader>()
         private val nodeName = Regex("hidraw[0-9]+")
         private val stopTimer = ScheduledThreadPoolExecutor(1) { task ->
@@ -182,10 +184,51 @@ internal class JoyConHidReader private constructor(
     private var stopTask: ScheduledFuture<*>? = null
     private var pulseGeneration = 0L
     private var nextPulseAtMs = 0L
+    private var sleepSentAtMs: Long? = null
+    private var buttonsHeld: Boolean? = null
+    private val buttonObservers = mutableSetOf<(Boolean) -> Unit>()
+    private var controllerState: ArrayBlockingQueue<Boolean>? = null
+
+    @Synchronized
+    fun watchButtons(observer: (Boolean) -> Unit): Boolean? {
+        buttonObservers.add(observer)
+        return buttonsHeld
+    }
+
+    @Synchronized
+    fun stopWatchingButtons(observer: (Boolean) -> Unit) {
+        buttonObservers.remove(observer)
+        if (buttonObservers.isEmpty()) buttonsHeld = null
+    }
+
+    val canWrite get() = available && writable
+
+    fun queryButtons(): Boolean? {
+        val reply = ArrayBlockingQueue<Boolean>(1)
+        synchronized(this) {
+            if (controllerState != null || !runCatching { writeReport(CONTROLLER_STATE) }.getOrDefault(false)) return null
+            controllerState = reply
+        }
+        return try {
+            reply.poll(450, MILLISECONDS)
+        } finally {
+            synchronized(this) { controllerState = null }
+        }
+    }
+
+    @Synchronized
+    fun requestSleep(): Boolean {
+        if (!available || !writable) return false
+        stopMotor()
+        val sent = runCatching { writeReport(SET_HCI_STATE, 0) }.getOrDefault(false)
+        if (sent) sleepSentAtMs = SystemClock.elapsedRealtime()
+        return sent
+    }
 
     @Synchronized
     private fun writeReport(id: Byte? = null, value: Byte = 0): Boolean {
         if (!writable || !matches(instance)) return false
+        if (sleepSentAtMs?.let { SystemClock.elapsedRealtime() - it < 3_000 } == true) return false
         val packet = joyConOutputReport(sequence++, rumbleData, id, value)
         return Os.write(fd, packet, 0, packet.size) == packet.size
     }
@@ -197,7 +240,7 @@ internal class JoyConHidReader private constructor(
             while (available) {
                 try {
                     if (Os.poll(poll, 100) == 0) continue
-                    synchronized(this) {
+                    val buttonUpdate = synchronized(this) {
                         if (!available || poll[0].revents.toInt() and OsConstants.POLLIN == 0) return
                         val size = Os.read(fd, report, 0, report.size)
                         if (size <= 0) return
@@ -206,7 +249,16 @@ internal class JoyConHidReader private constructor(
                         } else {
                             gyroReports.offer(report, size, System.nanoTime())
                         }
+                        if (size >= 15 && report[0] == 0x21.toByte() && report[14] == CONTROLLER_STATE &&
+                            report[13].toInt() and 0x80 != 0
+                        ) controllerState?.offer(joyConStandardButtonsHeld(report))
+                        val next = if (buttonObservers.isEmpty()) null else joyConInputButtonsHeld(report, size)
+                        if (next != null && buttonsHeld != next) {
+                            buttonsHeld = next
+                            buttonObservers.toList() to next
+                        } else null
                     }
+                    buttonUpdate?.let { (observers, held) -> observers.forEach { it(held) } }
                 } catch (error: ErrnoException) {
                     if (error.errno != OsConstants.EAGAIN && error.errno != OsConstants.EINTR) return
                 }
@@ -420,6 +472,18 @@ internal class JoyConHidReader private constructor(
         rumble?.close()
         available = false
         runCatching { Os.close(fd) }
+    }
+}
+
+private fun joyConStandardButtonsHeld(report: ByteArray): Boolean =
+    report[3].toInt() != 0 || report[4].toInt() and 0x3f != 0 || report[5].toInt() != 0
+
+internal fun joyConInputButtonsHeld(report: ByteArray, size: Int): Boolean? {
+    if (size <= 0 || size > report.size) return null
+    return when (report[0].toInt()) {
+        0x30 -> if (size == 49) joyConStandardButtonsHeld(report) else null
+        0x3f -> if (size == 12) report[1].toInt() and 0x3f != 0 || report[2].toInt() != 0 else null
+        else -> null
     }
 }
 

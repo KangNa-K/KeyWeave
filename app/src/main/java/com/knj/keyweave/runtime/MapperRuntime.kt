@@ -12,6 +12,7 @@ import com.knj.keyweave.model.isLeftJoyCon
 import com.knj.keyweave.model.isRightJoyCon
 import com.knj.keyweave.model.joyConLayout
 import com.knj.keyweave.model.joyConControls
+import com.knj.keyweave.model.supportsJoyConSleep
 import com.knj.keyweave.model.stickKey
 import com.knj.keyweave.model.readMicroKeys
 import com.knj.keyweave.model.microDefaultForScan
@@ -147,6 +148,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private val microHeld = mutableMapOf<HidPress, Pair<InputControl.Key, Boolean>>()
     private val wheelSessions = mutableMapOf<HidDevices.Entry, InputProbe>()
     private val joyConReaders = mutableSetOf<HidDevices.Entry>()
+    val joyConSleepStatus = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val joyConGyroReaders = mutableMapOf<HidDevices.Entry, Int>()
     private val railPresses = mutableMapOf<HidDevices.Entry, MutableMap<Int, Long>>()
     private val foregroundSticks = mutableMapOf<HidDevices.Entry, JoyConDirections>()
     private data class JoyConTrigger(val probe: IBinder, val edge: JoyConEdge)
@@ -1057,10 +1060,14 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                 wheelSessions.remove(entry)?.close()
                 stopJoyConReader(entry)
                 stopMicro(entry)
+                joyConSleepStatus.value -= entry.identity.id
             }
         }
         for (entry in desired) {
-            if (wheelSessions[entry]?.closed == false) continue
+            if (wheelSessions[entry]?.closed == false) {
+                refreshJoyConSleep(entry)
+                continue
+            }
             if (entry.identity.readMicroKeys(config.hidSettings[entry.identity.id] ?: defaultHid)) microStreams.add(entry)
             lateinit var session: InputProbe
             session = bridge.startWheels(entry.identity) { message ->
@@ -1071,6 +1078,9 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                     session.closed -> {
                         stopJoyConReader(entry)
                         stopMicro(entry)
+                        if (device.supportsJoyConSleep && settings.joyConSleep.enabled) {
+                            joyConSleepStatus.value += device.id to message
+                        }
                         if (device.readMicroKeys(settings) || device.joyConLayout() != null) {
                             if (device.readMicroKeys(settings)) hidReaderStatus.value += device.id to message
                             scope.launch {
@@ -1082,6 +1092,12 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                     message == "JOY:READY" -> {
                         cancelStick(entry)
                         joyConReaders.add(entry)
+                        refreshJoyConSleep(entry)
+                    }
+                    message.startsWith("JOY_SLEEP:") -> {
+                        if (settings.joyConSleep.enabled) {
+                            joyConSleepStatus.value += device.id to message.substringAfter(':')
+                        }
                     }
                     entry in joyConReaders && message.startsWith("RAIL:") -> {
                         val buttons = message.substringAfterLast(':')
@@ -1112,6 +1128,18 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             }
             wheelSessions[entry] = session
         }
+    }
+
+    fun reevaluateJoyConSleepOnWake() {
+        joyConReaders.forEach { refreshJoyConSleep(it, onWake = true) }
+    }
+
+    private fun refreshJoyConSleep(entry: HidDevices.Entry, onWake: Boolean = false) {
+        if (!entry.identity.supportsJoyConSleep || entry !in joyConReaders) return
+        val settings = store.config.value.hidSettings[entry.identity.id]?.joyConSleep
+        val idleMinutes = if (settings?.enabled == true) settings.idleMinutes else 0
+        if (idleMinutes == 0) joyConSleepStatus.value -= entry.identity.id
+        wheelSessions[entry]?.configureJoyConSleep(idleMinutes, entry in joyConGyroReaders, onWake)
     }
 
     // Android delivers these events only to the focused window. The verified evdev
@@ -1874,12 +1902,22 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         var timeout: Job? = null
         var sensor: GamepadGyroscope? = null
         var bridgeStarted = false
+        val suspendsJoyConSleep = entry.identity.supportsJoyConSleep
+        if (suspendsJoyConSleep) {
+            joyConGyroReaders[entry] = (joyConGyroReaders[entry] ?: 0) + 1
+            refreshJoyConSleep(entry)
+        }
         val reader = java.io.Closeable {
             if (!closed) {
                 closed = true
                 timeout?.cancel()
                 sensor?.stopAll()
                 raw?.close()
+                if (suspendsJoyConSleep) {
+                    val remaining = joyConGyroReaders.getValue(entry) - 1
+                    if (remaining == 0) joyConGyroReaders.remove(entry) else joyConGyroReaders[entry] = remaining
+                    refreshJoyConSleep(entry)
+                }
             }
         }
         fun fail(message: String) {

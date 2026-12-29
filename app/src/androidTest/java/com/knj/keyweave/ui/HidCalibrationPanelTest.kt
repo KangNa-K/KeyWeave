@@ -159,6 +159,36 @@ class HidCalibrationPanelTest {
         compose.onNodeWithText("测试连发").assertIsNotEnabled()
     }
 
+    @Test fun joyConSleepSavesTheSelectedControllerAndShowsBridgeStatus() {
+        val left = DeviceIdentity("left-joycon", "Nintendo Switch Left Joy-Con", Transport.HID, 0x057e, 0x2006)
+        val right = DeviceIdentity("right-joycon", "Nintendo Switch Right Joy-Con", Transport.HID, 0x057e, 0x2007)
+        val sleepHost = CalibrationHost(left)
+        val rightSettings = HidSettings(joyConSleep = JoyConSleepSettings(enabled = true, idleMinutes = 30))
+        sleepHost.state.value = sleepHost.state.value.copy(
+            config = MappingConfig(hidSettings = mapOf(right.id to rightSettings)),
+            accessibility = AccessibilityStatus.CONNECTED,
+            keyboardReady = true,
+            joyConSleepStatus = mapOf(left.id to "系统未开放 Joy-Con HID 写入权限"),
+        )
+        compose.setContent { DeviceScreen(sleepHost) }
+        tap("诊断与校准")
+        compose.onNodeWithText("休眠").performClick()
+        compose.onNodeWithText("自动休眠").assertIsOff().performClick()
+        compose.onNodeWithText("10 分钟").assertIsSelected()
+        tap("5 分钟")
+        compose.onNodeWithText("保存后应用休眠设置").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("保存").performClick()
+        compose.runOnIdle {
+            assertEquals(JoyConSleepSettings(true, 5), sleepHost.state.value.config.hidSettings.getValue(left.id).joyConSleep)
+            assertEquals(rightSettings, sleepHost.state.value.config.hidSettings.getValue(right.id))
+        }
+        tap("诊断与校准")
+        compose.onNodeWithText("休眠").performClick()
+        compose.onNodeWithText("自动休眠").assertIsOn()
+        compose.onNodeWithText("5 分钟").assertIsSelected()
+        compose.onNodeWithText("系统未开放 Joy-Con HID 写入权限").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun cancellingQ36TakeoverDiscardsTheDraft() {
         val q36 = DeviceIdentity("q36-k", "Q36 Pro for KM Keyboard", Transport.HID)
         val q36Host = CalibrationHost(q36)

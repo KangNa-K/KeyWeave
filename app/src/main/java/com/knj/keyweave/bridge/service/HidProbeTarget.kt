@@ -61,7 +61,9 @@ internal data class HidProbeTarget private constructor(
     // EventHub may omit a dedicated IMU from InputReader. Only accept a sibling
     // of the selected evdev node on the exact same HID instance. The getevent
     // stream must still pass the expected name, VID/PID, bus and axis checks.
-    fun withJoyConInputLinks(device: DeviceIdentity, links: Map<String, String>): HidProbeTarget? {
+    fun withJoyConInputLinks(
+        device: DeviceIdentity, links: Map<String, String>, includeImu: Boolean = true,
+    ): HidProbeTarget? {
         val anchor = nodes.singleOrNull { it.device.id == device.id } ?: return null
         fun instanceOf(event: String): String? {
             val path = links[event] ?: return null
@@ -71,12 +73,15 @@ internal data class HidProbeTarget private constructor(
         }
         val event = anchor.path.substringAfterLast('/')
         val instance = instanceOf(event) ?: return this
-        if (joyConSysfsPath != null && instance != joyConSysfsPath) return null
+        if (joyConSysfsPath != null && instance != joyConSysfsPath) {
+            return if (includeImu) null else copy(joyConSysfsPath = null)
+        }
+        val verified = copy(joyConSysfsPath = instance)
+        if (!includeImu) return verified
         val siblings = links.keys.filter { candidate ->
             candidate != event && eventName.matches(candidate) && instanceOf(candidate) == instance &&
                 nodes.none { it.path == "/dev/input/$candidate" }
         }
-        val verified = copy(joyConSysfsPath = instance)
         val sibling = siblings.singleOrNull() ?: return verified
         val name = "${device.name} (IMU)"
         val sensor = HidProbeNode(

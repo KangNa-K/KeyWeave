@@ -177,6 +177,7 @@ data class UiState(
     val visibleDiagramDeviceId: String? = null,
     val devicesLoaded: Boolean = false,
     val joyConRumbleStatus: Map<String, UiJoyConRumbleStatus> = emptyMap(),
+    val joyConSleepStatus: Map<String, String> = emptyMap(),
 ) {
     val accessibilityReady get() = accessibility == AccessibilityStatus.CONNECTED
 }

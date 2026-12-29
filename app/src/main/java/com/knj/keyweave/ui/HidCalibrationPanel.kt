@@ -8,6 +8,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -63,6 +64,7 @@ private enum class HidPage(val title: String, val icon: ImageVector) {
     CALIBRATION("校准", Icons.Outlined.Tune),
     MOTION("体感", Icons.Outlined.ScreenRotation),
     RUMBLE("震动反馈", Icons.Outlined.Vibration),
+    SLEEP("休眠", Icons.Outlined.Bedtime),
     FIRMWARE("固件", Icons.Outlined.Memory),
 }
 
@@ -262,12 +264,14 @@ internal fun HidDialog(
         }
     }
 
-    val pages = remember(initiallyShowGyro, isQ36K, isJoyCon) {
+    val supportsSleep = device.supportsJoyConSleep
+    val pages = remember(initiallyShowGyro, isQ36K, isJoyCon, supportsSleep) {
         HidPage.entries.filter { page ->
             when (page) {
                 HidPage.DIAGNOSTICS, HidPage.CALIBRATION -> !initiallyShowGyro
                 HidPage.FIRMWARE -> isQ36K
                 HidPage.RUMBLE -> isJoyCon
+                HidPage.SLEEP -> supportsSleep
                 else -> true
             }
         }
@@ -550,6 +554,22 @@ internal fun HidDialog(
                                     onTest = { repeat -> host.testJoyConRumble(device, draft.joyConRumble, repeat) },
                                 )
                             }
+                            HidPage.SLEEP -> {
+                                val status = when {
+                                    !connected -> "手柄未连接"
+                                    original.joyConSleep != draft.joyConSleep -> "保存后应用休眠设置"
+                                    !draft.joyConSleep.enabled -> null
+                                    state.config.paused -> "映射已暂停，恢复后重新计时"
+                                    !state.accessibilityReady -> "请启用 KeyWeave 无障碍服务"
+                                    !state.keyboardReady -> state.keyboardStatus ?: "请连接 Shizuku"
+                                    draft.mode == HidMode.USB_BUTTONS -> "请切换到蓝牙手柄输入模式"
+                                    else -> state.joyConSleepStatus[device.id] ?: "正在检测 Joy-Con 蓝牙连接"
+                                }
+                                JoyConSleepPanel(draft.joyConSleep, status, editing) { settings ->
+                                    draft = draft.copy(joyConSleep = settings)
+                                    error = null
+                                }
+                            }
                             HidPage.FIRMWARE -> FirmwareSettings(
                                 draft.q36Motion, q36Status, connected && editing, ::readQ36Config, ::saveQ36Config,
                             )
@@ -735,6 +755,39 @@ private fun MotionSettings(
             }
         }
     }
+}
+
+@Composable
+private fun JoyConSleepPanel(
+    settings: JoyConSleepSettings,
+    status: String?,
+    editing: Boolean,
+    onChange: (JoyConSleepSettings) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(settings.enabled, enabled = editing, role = Role.Switch) {
+            onChange(settings.copy(enabled = it))
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("自动休眠", Modifier.weight(1f))
+        Switch(settings.enabled, onCheckedChange = null, enabled = editing)
+    }
+    if (settings.enabled) {
+        Text("闲置多久后休眠", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            JoyConSleepSettings.durations.forEach { duration ->
+                FilterChip(
+                    selected = settings.idleMinutes == duration,
+                    onClick = { onChange(settings.copy(idleMinutes = duration)) },
+                    label = { Text("$duration 分钟") },
+                    enabled = editing,
+                )
+            }
+        }
+    }
+    SupportingText("这只手柄闲置达到设定时间后会自动休眠。按下手柄按键可尝试重新连接。")
+    if (status != null) SupportingText(status)
 }
 
 @Composable
