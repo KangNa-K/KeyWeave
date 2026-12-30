@@ -30,7 +30,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = requestedVersionCode.getOrElse(77)
-        versionName = "1.9.14"
+        versionName = "1.9.15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {
