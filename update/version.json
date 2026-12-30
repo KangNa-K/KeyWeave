@@ -1,8 +1,8 @@
 {
-  "versionCode": 78,
-  "versionName": "1.9.14",
-  "sha256": "dfa85d3270262444c4db81be490412389577efcb8828e36296dfd914b6eb9c43",
-  "size": 2587055,
-  "notes": "# KeyWeave 1.9.14\n\n- 新增 TourBox 按键配合旋钮的模拟鼠标拖拽，可选择固定起点并支持画布平移与滑块拖动。\n- 新增普通 HID 体感按钮的鼠标拖拽支持，并支持实体组合键录入。\n- 新增 Joy-Con 2 BLE 连接与输入支持，完善 Q37 Pro 与摇杆方向映射。\n\n## 完整对应源码\n\n本版本源码快照随 APK 一同附在本 Release 中，按 GPL-3.0-or-later 许可发布。\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/967811663"
+  "versionCode": 79,
+  "versionName": "1.9.15",
+  "sha256": "38a679b340c84655b58641240ab3f453addf0286dc5b1de57202541b0097fe5f",
+  "size": 2587007,
+  "notes": "# KeyWeave 1.9.15\n\n- 修复同一按键同时作为单键和组合前缀时，单独按下单键无法正常触发的问题。\n- 单独按下组合前缀时，支持松开后触发单键动作。按住组合前缀并按第二键时，仍优先执行组合键。\n- 保留应用覆盖、组合键和原键透传之间的配置校验，避免产生无法判定的按键规则。\n\n## 完整对应源码\n\n本版本源码快照随 APK 一同附在本 Release 中，按 GPL-3.0-or-later 许可发布。\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/968903455"
 }
