@@ -24,6 +24,7 @@ internal class RuleRouter {
         val consumed: Boolean,
         val reason: String,
         val gestureRules: Map<TriggerGesture, Rule> = emptyMap(),
+        val deferUntilUp: Boolean = false,
     )
     data class Down(val match: Match, val fresh: Boolean, val replaced: Input? = null)
     data class Up(val consumed: Boolean, val released: List<Input>, val match: Match? = null)
@@ -135,6 +136,10 @@ internal class RuleRouter {
         val key = input.control
         val rules = index.effective(deviceId, packageName, aliases)
         val prefix = activePrefix(input.connection, key, rules)
+        val chordCandidates = rules.byPrefix[key].orEmpty()
+        val canStartChord = prefix == null && chordCandidates.any {
+            consumeUnavailable || unavailable(it) == null
+        }
         val candidates = rules.byTrigger[trigger(key, prefix)]
         if (candidates != null) {
             val passthrough = candidates[TriggerGesture.PRESS]
@@ -142,17 +147,24 @@ internal class RuleRouter {
             if (passthrough != null) return Match(passthrough, prefix, consumed = false, reason = "规则指定透传") to false
             val failure = candidates.values.firstNotNullOfOrNull { unavailable(it) }
             if (failure != null) {
+                if (canStartChord) return Match(null, prefix, consumed = true, reason = "等待组合键") to true
                 if (consumeUnavailable) return Match(null, prefix, consumed = true, reason = failure) to false
                 return Match(candidates.values.first(), prefix, consumed = false, reason = failure) to false
             }
             val gestureRules = candidates.filterValues { it.action != OutputAction.Passthrough }
             if (gestureRules.isNotEmpty()) {
                 val rule = gestureRules[TriggerGesture.PRESS] ?: gestureRules.values.first()
-                return Match(rule, prefix, consumed = true, reason = "已命中", gestureRules = gestureRules) to false
+                return Match(
+                    rule = rule,
+                    prefix = prefix,
+                    consumed = true,
+                    reason = if (canStartChord) "等待单键或组合键" else "已命中",
+                    gestureRules = gestureRules,
+                    deferUntilUp = canStartChord,
+                ) to canStartChord
             }
         }
-        val reserves = rules.byPrefix[key].orEmpty().any { consumeUnavailable || unavailable(it) == null }
-        return Match(null, consumed = reserves, reason = if (reserves) "等待组合键" else "未匹配规则") to reserves
+        return Match(null, consumed = canStartChord, reason = if (canStartChord) "等待组合键" else "未匹配规则") to canStartChord
     }
 
     private class EffectiveRules(

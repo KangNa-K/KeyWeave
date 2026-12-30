@@ -76,17 +76,18 @@ class TriggerTest {
         }
     }
 
-    @Test fun reservesPrefixWithinEffectiveDeviceAndAppScope() {
+    @Test fun allowsSingleKeyAndCombinationPrefixWithinEffectiveDeviceAndAppScope() {
         val combo = rule(usb, chord)
         val single = rule(usb, Trigger(prefix)).copy(id = "single", packageName = "com.example.editor")
-        val conflict = assertThrows(IllegalArgumentException::class.java) {
-            ConfigValidation.validate(config(listOf(usb), combo, single))
-        }
-        assertEquals("组合前缀与生效的单键规则冲突", conflict.message)
+        ConfigValidation.validate(config(listOf(usb), combo, single))
         ConfigValidation.validate(config(listOf(usb), combo, single.copy(enabled = false)))
         ConfigValidation.validate(config(listOf(usb, ble), combo, single.copy(deviceId = ble.id)))
         val passthrough = combo.copy(id = "override", packageName = single.packageName, action = OutputAction.Passthrough)
         ConfigValidation.validate(config(listOf(usb), combo, single, passthrough))
+        val passthroughSingle = single.copy(id = "passthrough-single", action = OutputAction.Passthrough)
+        assertThrows(IllegalArgumentException::class.java) {
+            ConfigValidation.validate(config(listOf(usb), combo, passthroughSingle))
+        }
 
         val duplicate = assertThrows(IllegalArgumentException::class.java) {
             ConfigValidation.validate(config(listOf(usb), combo, combo.copy(id = "duplicate")))
@@ -96,13 +97,33 @@ class TriggerTest {
         ConfigValidation.validate(config(listOf(usb), combo, reverse))
     }
 
-    @Test fun transportAliasCanReserveOrConflictWithSpecificRulesOnTheSameDevice() {
+    @Test fun transportAliasCanReserveAlongsideSpecificRulesOnTheSameDevice() {
         val alias = usb.copy(id = "tourbox:usb")
         val single = rule(alias, Trigger(prefix)).copy(id = "legacy")
-        assertThrows(IllegalArgumentException::class.java) {
-            ConfigValidation.validate(config(listOf(usb, alias), rule(usb, chord), single))
-        }
+        ConfigValidation.validate(config(listOf(usb, alias), rule(usb, chord), single))
         ConfigValidation.validate(config(listOf(ble, alias), rule(ble, chord), single))
+    }
+
+    @Test fun abKeyCannotAlsoBeUsedAsACombinationPrefix() {
+        val ab = rule(usb, Trigger(prefix)).copy(
+            sendMode = SendMode.AB,
+            extraActions = listOf(tap),
+        )
+        val combo = rule(usb, Trigger(button, tourBoxPrefix = prefix))
+        assertThrows(IllegalArgumentException::class.java) {
+            ConfigValidation.validate(config(listOf(usb), ab, combo))
+        }
+    }
+
+    @Test fun prefixSingleRejectsActionsThatMustStartWhileTheKeyIsHeld() {
+        val combo = rule(usb, Trigger(button, tourBoxPrefix = prefix))
+        val hold = rule(usb, Trigger(prefix)).copy(action = tap.copy(mode = KeyMode.HOLD))
+        val longPress = rule(usb, Trigger(prefix, gesture = TriggerGesture.LONG_PRESS))
+        for (single in listOf(hold, longPress)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ConfigValidation.validate(config(listOf(usb), combo, single.copy(id = single.trigger.gesture.name)))
+            }
+        }
     }
 
     private fun rule(device: DeviceIdentity, trigger: Trigger) = Rule("rule", device.id, trigger, action = tap)

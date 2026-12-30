@@ -67,15 +67,6 @@ internal fun resolvePreset(
     val inherited = related.filter { it.enabled && it.packageName == null }
     val kept = if (mode == ApplyMode.FILL) active.rules else active.rules - local.toSet()
     val remaining = related.filter { it in kept && (it.packageName == null || it.packageName == target) }
-    val effective = buildMap {
-        for (scope in listOf(null, target)) {
-            for (id in aliases + device.id) {
-                remaining.filter { it.enabled && it.deviceId == id && it.packageName == scope }.forEach {
-                    put(it.trigger.normalized(), it)
-                }
-            }
-        }
-    }
     val origin = PresetOrigin(app.id, layout.id, "${app.name} · ${layout.name}", app.version)
     val changes = mutableListOf<PresetChange>()
     val skipped = mutableListOf<String>()
@@ -94,10 +85,8 @@ internal fun resolvePreset(
         }
         val trigger = Trigger(control, prefix as? InputControl.Key, prefix as? InputControl.TourBox)
         val key = trigger.normalized()
-        if (prefix != null && (key.prefixControl == key.control || (effective.keys + assigned).any {
-                it.prefixControl == null && it.control == key.prefixControl
-            })) {
-            conflicts += "$name · 组合前缀已绑定单键，请为组合键保留独立前缀"
+        if (prefix != null && key.prefixControl == key.control) {
+            conflicts += "$name · 组合键不能使用自身作为前缀"
             continue
         }
         if (!assigned.add(key)) {
@@ -106,10 +95,6 @@ internal fun resolvePreset(
         }
         if (mode == ApplyMode.FILL && remaining.any { it.packageName == target && it.trigger.normalized() == key }) {
             skipped += "$name · 已有应用专属绑定"
-            continue
-        }
-        if (prefix == null && effective.any { (trigger, rule) -> trigger.prefixControl == key.control && rule.actions.any { it != OutputAction.Passthrough } }) {
-            conflicts += "$name · 此按键已用作组合前缀"
             continue
         }
         val output = when {

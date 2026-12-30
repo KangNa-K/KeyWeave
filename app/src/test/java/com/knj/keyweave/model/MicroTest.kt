@@ -75,7 +75,11 @@ class MicroTest {
         val chord = rule("combo", InputControl.Key(99), InputControl.Key(101, 304)).copy(packageName = "com.paint")
         val config = legacy(rule("old", a), existing, chord, rule("free", b))
         val restored = restore(config)
-        assertEquals(config.activeProfile.rules.take(3) + rule("free", scanB), restored.activeProfile.rules)
+        val migratedChord = chord.copy(trigger = chord.trigger.copy(
+            control = auto.migrateMicroKey(chord.trigger.control as InputControl.Key)!!,
+            prefix = auto.migrateMicroKey(chord.trigger.prefix!!)!!,
+        ))
+        assertEquals(config.activeProfile.rules.take(2) + migratedChord + rule("free", scanB), restored.activeProfile.rules)
         assertEquals(restored, restore(restored))
         assertThrows(IllegalArgumentException::class.java) {
             restore(legacy(rule("duplicate", a), rule("other", a.copy(scanCode = 305))))

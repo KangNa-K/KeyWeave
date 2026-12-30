@@ -2403,6 +2403,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             }
         }
         val match = decision.match
+        if (match.prefix != null && match.consumed && match.rule != null) cancelPendingGesture(match.prefix)
         // Keep the last external result available while inspecting controls in the workbench.
         val show = !capture && target?.packageName != ownPackage &&
             (match.rule != null || input.control is InputControl.TourBox || knownDevice)
@@ -2416,7 +2417,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             id
         } else null
         if (match.consumed && match.rule != null && target != null) {
-            if (match.rule.action is OutputAction.Q36MotionDial || match.rule.action is OutputAction.GyroMouseDrag ||
+            if (match.deferUntilUp || match.rule.action is OutputAction.Q36MotionDial || match.rule.action is OutputAction.GyroMouseDrag ||
                 match.gestureRules.keys.any { it != TriggerGesture.PRESS } ||
                 match.rule.sendMode == SendMode.RELEASE || match.rule.sendMode == SendMode.AB) {
                 beginGesture(key, stamp, match, target, device, diagnosticId)
@@ -2632,6 +2633,18 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
 
     private fun stopReleasedMotionDials(inputs: List<RuleRouter.Input>) {
         if (inputs.isNotEmpty()) motionDials.filterValues { it.control in inputs }.keys.forEach(::stopMotionDial)
+    }
+
+    private fun cancelPendingGesture(input: RuleRouter.Input) {
+        activeGestures.remove(input)?.holdJob?.cancel()
+        pendingTaps.entries.removeAll { (key, pending) ->
+            if (key.input != input) return@removeAll false
+            pending.job?.cancel()
+            true
+        }
+        motionDials.filterValues { it.control == input }.keys.toList().forEach(::stopMotionDial)
+        gyroMouseHolds.filterValues { it.input == input }.keys.toList().forEach(::stopGyroMouseDrag)
+        releasePhysical(listOf(input), cancel = true)
     }
 
     private fun releasePhysical(inputs: List<RuleRouter.Input>, cancel: Boolean) {

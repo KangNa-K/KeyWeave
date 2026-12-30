@@ -183,6 +183,26 @@ class MappingDraftTest {
     }
 
     @Test
+    fun saveAllowsSingleKeyThatIsAlsoUsedAsACombinationPrefix() {
+        val hid = DeviceIdentity("keyboard", "Keyboard", Transport.HID)
+        val before = MappingConfig(profiles = listOf(Profile("default", "键盘", devices = listOf(hid))))
+        val prefix = InputControl.Key(KeyEvent.KEYCODE_SPACE)
+        val combo = MappingDraft(
+            profileId = "default", packageName = null, id = "combo", deviceId = hid.id,
+            control = InputControl.Key(KeyEvent.KEYCODE_A), prefix = prefix,
+            keys = listOf(KeyEvent.KEYCODE_B), keyMode = KeyMode.TAP,
+        ).saveTo(before)
+
+        val saved = MappingDraft(
+            profileId = "default", packageName = null, id = "single", deviceId = hid.id,
+            control = prefix, keys = listOf(KeyEvent.KEYCODE_SPACE), keyMode = KeyMode.TAP,
+        ).saveTo(combo)
+
+        ConfigValidation.validate(saved)
+        assertEquals(2, saved.activeProfile.rules.size)
+    }
+
+    @Test
     fun pairRoundTripsAndReversesWithinSameScopePrefixAndGesture() {
         val other = rule.copy(id = "ccw", preset = origin.copy(layoutId = "second"),
             trigger = trigger.copy(control = InputControl.TourBox(TourBoxControl.KNOB_CCW.code, true)), action = negative)

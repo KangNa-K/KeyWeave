@@ -362,12 +362,14 @@ class SharedPlanTest {
         assertEquals(1, same.activeProfile.pending.count { it.reRecordScope != null })
     }
 
-    @Test fun conflictsWithExistingGlobalPrefixAndIncompatibleDeviceAreRejected() {
+    @Test fun importsAlongsideExistingGlobalPrefixAndRejectsIncompatibleDevice() {
         val file = roundTrip(SharedPlan.from(profile, group))
         val combo = global.copy(trigger = Trigger(InputControl.Key(37), prefix = InputControl.Key(30)))
         val existing = config.copy(profiles = listOf(profile.copy(rules = listOf(combo), scopedPlans = emptyList())))
         ConfigValidation.validate(existing)
-        assertThrows(IllegalArgumentException::class.java) { file.importInto(existing, listOf(keyboard), file.name) }
+        val imported = file.importInto(existing, listOf(keyboard), file.name)
+        assertEquals(combo, imported.activeProfile.rules.first())
+        assertEquals(2, imported.activeProfile.rules.size)
         assertThrows(IllegalArgumentException::class.java) { file.importInto(config, listOf(usb), file.name) }
         val multi = roundTrip(SharedPlan.from(profile))
         assertThrows(IllegalArgumentException::class.java) { multi.importInto(config, listOf(keyboard), "缺少设备") }

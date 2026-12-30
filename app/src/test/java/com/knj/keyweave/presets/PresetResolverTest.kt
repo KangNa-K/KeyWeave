@@ -124,16 +124,35 @@ class PresetResolverTest {
         }
     }
 
-    @Test fun protectsPrefixAndHonorsAppPassthroughOverride() {
+    @Test fun allowsSharedPrefixAndHonorsAppPassthroughOverride() {
         val chord = global.copy(trigger = Trigger(tall, tourBoxPrefix = inputs.getValue("SHORT")))
         val config = base.copy(profiles = listOf(base.activeProfile.copy(rules = listOf(chord))))
         val filled = preview(config)
-        assertEquals(1, filled.conflicts.size)
+        assertEquals(0, filled.conflicts.size)
         assertTrue(filled.canApply)
-        assertFalse(preview(config, mode = ApplyMode.REPLACE).canApply)
+        assertTrue(preview(config, mode = ApplyMode.REPLACE).canApply)
         val bypass = chord.copy(id = "pass", packageName = csp.packages.first(), action = OutputAction.Passthrough)
         val allowed = preview(config.copy(profiles = listOf(config.activeProfile.copy(rules = listOf(chord, bypass)))))
         assertTrue(allowed.conflicts.isEmpty() && allowed.canApply)
+    }
+
+    @Test fun allowsPresetBindingsToShareAKeyWithAnExistingSingleOrPrefix() {
+        val app = apps.single { it.id == "pockref" }
+        val target = app.packages.single()
+        val side = inputs.getValue("SIDE")
+        val single = Rule("single", device.id, Trigger(side), target, manual)
+        val singleConfig = MappingConfig(profiles = listOf(Profile("default", "原方案", listOf(device), listOf(single))))
+        val singlePreview = preview(singleConfig, app)
+        assertTrue(singlePreview.conflicts.isEmpty())
+        assertTrue(singlePreview.canApply)
+
+        val existingCombo = Rule(
+            "combo", device.id, Trigger(inputs.getValue("TOP"), tourBoxPrefix = tall), target, manual,
+        )
+        val comboConfig = MappingConfig(profiles = listOf(Profile("default", "原方案", listOf(device), listOf(existingCombo))))
+        val comboPreview = preview(comboConfig, app)
+        assertTrue(comboPreview.conflicts.isEmpty())
+        assertTrue(comboPreview.canApply)
     }
 
     @Test fun hidDetectsSameKeyDespiteDifferentScanCodesAndSkipsUnlearnedSlots() {

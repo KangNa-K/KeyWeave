@@ -92,6 +92,27 @@ class RuleRouterTest {
         assertFalse(router.down(button, 5, false, device, app).match.consumed)
     }
 
+    @Test fun singlePrefixRunsAloneAndArmsTheCombinationWhenHeld() {
+        val prefix = InputControl.Key(43)
+        val prefixInput = button.copy(control = prefix)
+        val single = global.copy(id = "single", trigger = Trigger(prefix))
+        val combo = global.copy(id = "combo", trigger = Trigger(key, prefix))
+        install(single, combo)
+
+        val alone = router.down(prefixInput, 1, false, device, app).match
+        assertEquals(single, alone.rule)
+        assertTrue(alone.consumed)
+        assertTrue(alone.deferUntilUp)
+        assertEquals(single, router.up(prefixInput, 1).match?.rule)
+
+        router.down(prefixInput, 2, false, device, app)
+        val chord = router.down(button, 3, false, device, app).match
+        assertEquals(combo, chord.rule)
+        assertEquals(prefixInput.normalized(), chord.prefix)
+        assertTrue(chord.consumed)
+        assertTrue(router.up(prefixInput, 2).released.contains(button.normalized()))
+    }
+
     @Test fun q36MotionDialChordMatchesOnTriggerDownAndReleasesWithItsPrefix() {
         val prefix = InputControl.Key(43)
         val prefixInput = button.copy(control = prefix)
@@ -160,6 +181,26 @@ class RuleRouterTest {
         val result = router.down(button, 2, false, device, app) { "bridge down" }
         assertEquals("bridge down", result.match.reason)
         assertFalse(result.match.consumed)
+    }
+
+    @Test fun availableChordArmsWhenTheSinglePrefixOutputIsUnavailable() {
+        val prefix = InputControl.Key(43)
+        val prefixInput = button.copy(control = prefix)
+        val single = global.copy(id = "single", trigger = Trigger(prefix))
+        val combo = global.copy(id = "combo", trigger = Trigger(key, prefix))
+        install(single, combo)
+
+        val reserved = router.down(prefixInput, 1, false, device, app) {
+            if (it.id == single.id) "single unavailable" else null
+        }.match
+        assertTrue(reserved.consumed)
+        assertNull(reserved.rule)
+
+        val chord = router.down(button, 2, false, device, app) {
+            if (it.id == single.id) "single unavailable" else null
+        }.match
+        assertEquals(combo, chord.rule)
+        assertEquals(prefixInput.normalized(), chord.prefix)
     }
 
     @Test fun overlayConsumesUnavailableChordButLeavesUnmappedKeysAlone() {

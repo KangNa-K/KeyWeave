@@ -361,14 +361,27 @@ object ConfigValidation {
 
     private fun checkPrefixes(rules: Collection<Rule>) {
         val abKeys = rules.filter { it.sendMode == SendMode.AB }.map { it.trigger.control.normalized() }.toSet()
-        require(rules.none { it.sendMode != SendMode.AB && it.trigger.control.normalized() in abKeys }) {
+        require(rules.none {
+            it.sendMode != SendMode.AB && (
+                it.trigger.control.normalized() in abKeys ||
+                    it.trigger.prefixControl?.normalized() in abKeys
+                )
+        }) {
             "AB 模式的按键不能同时用于其他手势或组合键"
         }
-        val singleKeys = rules.filter { it.trigger.prefixControl == null }
-            .map { it.trigger.control.normalized() }.toSet()
         val prefixes = rules.filter { it.action != OutputAction.Passthrough }
-            .mapNotNull { it.trigger.prefixControl?.normalized() }
-        require(prefixes.none { it.normalized() in singleKeys }) { "组合前缀与生效的单键规则冲突" }
+            .mapNotNullTo(mutableSetOf()) { it.trigger.prefixControl?.normalized() }
+        require(rules.none { rule ->
+            rule.trigger.prefixControl == null && rule.trigger.control.normalized() in prefixes &&
+                (rule.action == OutputAction.Passthrough || rule.trigger.gesture == TriggerGesture.LONG_PRESS ||
+                    rule.sendMode == SendMode.AB ||
+                    rule.actions.any { action ->
+                        action is OutputAction.Q36MotionDial || action is OutputAction.GyroMouseDrag ||
+                            action is OutputAction.KeyStroke && action.mode != KeyMode.TAP
+                    })
+        }) {
+            "作为组合前缀的单键仅支持松开后触发的动作"
+        }
     }
 
     private fun validateTrigger(trigger: Trigger, device: DeviceIdentity, action: OutputAction) {

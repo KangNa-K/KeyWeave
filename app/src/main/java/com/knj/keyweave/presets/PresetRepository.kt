@@ -156,10 +156,9 @@ internal object PresetRepository {
             "$id 控件为空或重复"
         }
         require(bindings.any { it.action == "@wheel" } == wheel.isNotEmpty()) { "$id 工具轮与入口不匹配" }
-        val singles = bindings.filter { it.prefix == null }.map { it.control }.toSet()
         for ((control, action, prefix) in bindings) {
             if (prefix != null) {
-                require(prefix != control && prefix !in singles) { "$id 组合前缀冲突：$prefix" }
+                require(prefix != control) { "$id 组合前缀冲突：$prefix" }
                 require(if (layout.hid) hidSlot.matches(prefix) else !TourBoxControl.valueOf(prefix).rotary) {
                     "$id 无效的组合前缀：$prefix"
                 }
