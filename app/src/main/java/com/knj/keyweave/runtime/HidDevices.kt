@@ -10,6 +10,7 @@ import android.view.InputDevice
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.isMicro
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.roundToInt
@@ -70,7 +71,9 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
 
     fun needsConfirmation(id: String): Boolean = isAmbiguous(id) && id !in confirmations.value
 
-    private fun isAmbiguous(id: String): Boolean = entries.value.count { it.identity.id == id } > 1
+    private fun isAmbiguous(id: String): Boolean {
+        return isAmbiguousHidIdentity(entries.value, id)
+    }
 
     private fun refresh() {
         val physical = manager.inputDeviceIds.asSequence()
@@ -119,4 +122,13 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
 
     private val externalRuntimeIds = mutableMapOf<String, Int>()
     private var nextExternalRuntimeId = -1
+}
+
+internal fun isAmbiguousHidIdentity(entries: List<HidDevices.Entry>, id: String): Boolean {
+    val matches = entries.filter { it.identity.id == id }
+    // 8BitDo Micro exposes D and K as two HID products while retaining the
+    // same Bluetooth descriptor. They are alternate modes of one device,
+    // so asking the user to confirm one of them blocks battery reads and
+    // makes both entries look unavailable.
+    return matches.size > 1 && matches.any { !it.identity.isMicro }
 }

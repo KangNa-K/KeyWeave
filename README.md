@@ -56,7 +56,7 @@ TourBox 工作台键位总览中的「拖拽」可配置按住实体键并转动
 
 KeyWeave 主程序按 GNU GPL v3 或更新版本许可（`GPL-3.0-or-later`），完整条款见仓库根目录的 [LICENSE](LICENSE)。代码中另有按其原许可证提供的第三方组件，详见 [第三方许可](app/src/main/assets/third-party/README.txt) 及相邻许可文件。
 
-[`v1.9.16` 完整源码快照](https://github.com/KangNa-K/KeyWeave/releases/tag/v1.9.16) 与签名 APK 一起发布在 GitHub Release 中。后续版本会继续关联对应源码快照，并沿用原签名。
+[`v1.9.17` 完整源码快照](https://github.com/KangNa-K/KeyWeave/releases/tag/v1.9.17) 与签名 APK 一起发布在 GitHub Release 中。后续版本会继续关联对应源码快照，并沿用原签名。
 
 欢迎通过 GitHub Issues 报告问题或提交改进。
 
