@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -52,8 +54,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -128,21 +132,44 @@ private fun InputUsageAggregate.asUsageAggregate() = UsageAggregate(
 )
 
 @Composable
-internal fun UsageHeatToggleButton(active: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun UsageHeatToggleButton(
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    showLabel: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (active) colors.secondaryContainer else Color.Transparent,
-            contentColor = colors.onSurfaceVariant,
-        ),
-    ) {
-        Icon(
-            Icons.Outlined.Whatshot,
-            contentDescription = if (active) "隐藏使用热力" else "显示使用热力",
-            modifier = Modifier.size(20.dp),
-        )
+    val description = if (active) "隐藏使用热力" else "显示使用热力"
+    if (showLabel) {
+        TextButton(
+            modifier = Modifier.semantics {
+                contentDescription = description
+                stateDescription = if (active) "已显示" else "已隐藏"
+            },
+            onClick = onClick,
+            enabled = enabled,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            colors = ButtonDefaults.textButtonColors(
+                containerColor = if (active) colors.secondaryContainer else Color.Transparent,
+                contentColor = colors.onSurfaceVariant,
+            ),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Outlined.Whatshot, null, Modifier.size(20.dp))
+                Text("热度", maxLines = 1, softWrap = false)
+            }
+        }
+    } else {
+        IconButton(
+            onClick = onClick,
+            enabled = enabled,
+            colors = IconButtonDefaults.iconButtonColors(
+                containerColor = if (active) colors.secondaryContainer else Color.Transparent,
+                contentColor = colors.onSurfaceVariant,
+            ),
+        ) {
+            Icon(Icons.Outlined.Whatshot, contentDescription = description, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

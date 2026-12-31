@@ -311,7 +311,9 @@ internal fun PadBindingDiagram(
     val fontScale = density.fontScale.coerceAtLeast(1f)
     val rowHeight = with(density) {
         val pixels = viewportHeight.roundToPx() / rowCount
-        pixels.coerceIn((48.dp * fontScale).roundToPx(), (60.dp * fontScale).roundToPx()).toDp()
+        val minimum = 48.dp * fontScale
+        val maximum = maxOf(72.dp, minimum)
+        pixels.coerceIn(minimum.roundToPx(), maximum.roundToPx()).toDp()
     }
     fun highlighted(slot: Int) = slot == selected || slot in pressed
 

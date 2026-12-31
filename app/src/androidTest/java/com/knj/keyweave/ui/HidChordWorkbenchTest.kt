@@ -63,7 +63,7 @@ class HidChordWorkbenchTest {
             UiLearnedInput(device, z, prefix = ctrl)
         }) {
             compose.onNodeWithText("添加组合键").assertIsDisplayed().performClick()
-            compose.onNodeWithText("Ctrl → Z").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Ctrl → Z").assertIsDisplayed()
             compose.onNodeWithContentDescription("按下 · 添加绑定").assertIsDisplayed()
         }
     }
@@ -78,7 +78,7 @@ class HidChordWorkbenchTest {
                 CustomDeviceControl("right", CustomControlKind.BUTTON, "右键", .6f, .1f, .3f, .3f, press = key),
             ),
         )
-        verifyChord(device, prefix, key, HidSettings(mode = HidMode.USB_BUTTONS), "K1 → K2", template = template, save = true)
+        verifyChord(device, prefix, key, HidSettings(mode = HidMode.USB_BUTTONS), "左键 → 右键", template = template, save = true)
     }
 
     @Test fun allDevicesOpensAndSavesACalibratedChordOnANarrowScreen() {
@@ -88,7 +88,7 @@ class HidChordWorkbenchTest {
             openAllDevices(device.name)
             compose.onNodeWithText("添加组合键").assertIsDisplayed().assertIsEnabled()
             emitChord(backend, device, ctrl, z)
-            compose.onNodeWithText("K1 → K2").assertIsDisplayed()
+            compose.onNodeWithContentDescription("K1 → K2").assertIsDisplayed()
             compose.onNodeWithContentDescription("按下 · 添加绑定").performClick()
             compose.onNodeWithText("新建映射").assertIsDisplayed()
             saveShortcut()
@@ -132,7 +132,7 @@ class HidChordWorkbenchTest {
             compose.onNodeWithText("添加组合键").performClick()
             compose.onNodeWithText("已按住 Ctrl").assertIsDisplayed()
             compose.runOnIdle { complete.complete(UiLearnedInput(device, z, prefix = ctrl)) }
-            compose.onNodeWithText("Ctrl → Z").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Ctrl → Z").assertIsDisplayed()
             compose.onNodeWithContentDescription("按下 · 添加绑定").performClick()
             saveShortcut()
             compose.runOnIdle {
@@ -176,7 +176,7 @@ class HidChordWorkbenchTest {
         save: Boolean = false,
     ) = withWorkbench(device, settings, template) { backend ->
         emitChord(backend, device, prefix, key)
-        val detail = compose.onNodeWithText(title).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val detail = compose.onNodeWithContentDescription(title).assertIsDisplayed().getUnclippedBoundsInRoot()
         diagramTag?.let { tag ->
             val diagram = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
             assertTrue("The chord detail should open to the right of the diagram", detail.left > diagram.right)

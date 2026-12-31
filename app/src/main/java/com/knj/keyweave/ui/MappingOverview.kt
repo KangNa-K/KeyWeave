@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -101,15 +100,15 @@ internal data class MappingOverviewEntry(
     val wheel: TourBoxControl?,
 ) {
     val id: String get() = "$deviceId/$physical"
-    val title: String get() {
+    val controlLabel: String get() {
         val control = (physical.control as? InputControl.TourBox)?.knownControl()
-        val label = when {
+        return when {
             wheel != null -> wheel.label().removeSuffix("按下") + if (wheel == TourBoxControl.SCROLL_CLICK) " · 滚动" else " · 转动"
             control != null && control in wheelControls -> control.label().removeSuffix("按下") + " · 按下"
             else -> physical.control.label()
         }
-        return listOfNotNull(inputs.first().trigger.prefixControl?.label(), label).joinToString(" → ")
     }
+    val title: String get() = listOfNotNull(physical.prefixControl?.label(), controlLabel).joinToString(" → ")
 }
 
 internal fun DeviceIdentity.padEntry(control: InputControl.Key): MappingOverviewEntry {
@@ -140,7 +139,7 @@ internal fun List<RuleRow>.mappingOverviewEntries(): List<MappingOverviewEntry> 
         MappingOverviewEntry(deviceId, physical, inputs, wheel?.key)
     }
 
-private val RuleRow.overviewStatus: String?
+internal val RuleRow.overviewStatus: String?
     get() = bindingStatus ?: when {
         rule.packageName == null -> null
         rule.action == OutputAction.Passthrough -> "应用专属 · 原键透传"
@@ -320,6 +319,21 @@ internal fun MappingOverview(
         if (selected != null || editorContent != null) browserOpen = false
         if (selectedId != null && selected == null && editorContent == null) onSelect(null)
     }
+    fun detailKeyLabel(entry: MappingOverviewEntry, input: InputControl): String? {
+        val key = input as? InputControl.Key ?: return null
+        if (hidDevice?.id == entry.deviceId && customTemplate != null) {
+            return customTemplate.controls.firstNotNullOfOrNull { control ->
+                control.label.takeIf { label ->
+                    label.isNotBlank() && CustomSignalSlot.entries.any { slot ->
+                        val signal = control.signal(slot)?.let { hidDevice.resolveCustomSignal(settings, it) }
+                        signal?.normalized() == key.normalized()
+                    }
+                }
+            }
+        }
+        return positions[key.keyCode]?.let(::keyTitle).takeIf { pad?.id == entry.deviceId }
+    }
+
     val visibleGroups = remember(groups, devices, query, menus, bindings, rotation, showPad, pad) {
         // The pad browser already lists unmapped positions under “其他绑定”.
         if (showPad) return@remember groups - pad.id
@@ -361,6 +375,8 @@ internal fun MappingOverview(
     BindingWorkbenchPanes(
         expanded = expanded,
         modifier = Modifier.imePadding(),
+        compactDetail = selected != null && editorContent == null,
+        animateDetailHeight = true,
         onDismiss = if (ready) ::dismissPane else null,
         detailContent = { modifier ->
             // Keep the outgoing content in place until the drawer has settled.
@@ -380,10 +396,25 @@ internal fun MappingOverview(
                 editor(modifier)
             } else if (detail != null) {
                 val interactive = ready && selected != null
-                ManagementPanel(modifier) { corners ->
-                    BindingDetailHeader(title(detail), interactive, "返回映射总览", onBack = ::dismissPane)
+                ManagementPanel(modifier, padding = 16.dp) { corners ->
+                    val control = detail.physical.control
+                    val physicalLabel = detailKeyLabel(detail, control)
+                    val prefix = detail.physical.prefixControl
+                    BindingDetailHeader(
+                        control = physicalLabel ?: detail.controlLabel,
+                        backEnabled = interactive,
+                        backLabel = "返回映射总览",
+                        onBack = ::dismissPane,
+                        prefix = prefix?.let { detailKeyLabel(detail, it) ?: it.label() },
+                        signal = control.label().takeIf { prefix == null && physicalLabel != null && it != physicalLabel }
+                            ?.let { "识别为 $it" },
+                    )
                     key(detail.id) {
-                        LazyColumn(Modifier.fillMaxSize(), userScrollEnabled = interactive) {
+                        LazyColumn(
+                            Modifier.fillMaxWidth(),
+                            userScrollEnabled = interactive,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             if (pad == null && customTemplate == null && detail.physical.prefix != null) {
                                 devices[detail.deviceId]?.let { device ->
                                     item { SupportingText(device.name) }
@@ -392,44 +423,11 @@ internal fun MappingOverview(
                             detail.inputs.forEach { input ->
                                 val group = input.trigger.control.label().takeIf { detail.wheel != null }
                                 if (group != null) item { SectionTitle(group) }
-                                val byGesture = input.rows.associateBy { it.rule.trigger.gesture }
-                                val available = TriggerGesture.entries.filterNot { input.rotary && it == TriggerGesture.LONG_PRESS }
-                                val present = available.filter { it in byGesture }
-                                val blankPress = present.isEmpty()
-                                if (blankPress) item {
-                                    BindingActionSlot(TriggerGesture.PRESS, null, interactive, group, corners) {
-                                        onBinding(detail.deviceId, input.trigger.copy(gesture = TriggerGesture.PRESS), null)
-                                    }
-                                } else present.forEachIndexed { index, gesture ->
-                                    val row = byGesture[gesture]
-                                    item {
-                                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 8.dp))
-                                        BindingActionSlot(gesture, row, interactive, group, corners, row?.overviewStatus) {
-                                            onBinding(detail.deviceId, input.trigger.copy(gesture = gesture), row)
-                                        }
+                                item {
+                                    BindingGestureSlots(input.rows, input.rotary, interactive, group, corners) { gesture, row ->
+                                        onBinding(detail.deviceId, input.trigger.copy(gesture = gesture), row)
                                     }
                                 }
-                                if (present.any { it != TriggerGesture.PRESS }) item {
-                                    SupportingText("已启用多手势识别，普通动作需要等待手势判定。")
-                                }
-                                available.filterNot { it in byGesture || (blankPress && it == TriggerGesture.PRESS) }
-                                    .forEach { gesture ->
-                                        item {
-                                            val description = listOfNotNull(group, gesture.label(), "添加绑定").joinToString(" · ")
-                                            TextButton(
-                                                onClick = {
-                                                    onBinding(detail.deviceId, input.trigger.copy(gesture = gesture), null)
-                                                },
-                                                enabled = interactive,
-                                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                                    .semantics { contentDescription = description },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            ) {
-                                                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                                                Text("添加${gesture.addActionLabel()}动作", Modifier.padding(start = 6.dp))
-                                            }
-                                        }
-                                    }
                             }
                         }
                     }
@@ -448,7 +446,7 @@ internal fun MappingOverview(
                 }
             }
         },
-    ) { modifier, _, diagramWidth ->
+    ) { modifier, wide, diagramWidth ->
         val panelPadding = 16.dp
         ManagementPanel(modifier, padding = panelPadding, intro = intro) {
             BoxWithConstraints(Modifier.fillMaxWidth().revealWorkspace(intro)) {
@@ -481,7 +479,7 @@ internal fun MappingOverview(
                         Text("映射总览", Modifier.weight(1f).semantics { heading() },
                             style = if (width < 295f) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (showPad) PadRotationButton(diagram)
+                        if (showPad) PadRotationButton(diagram, showLabel = width >= 545f)
                         if (searchEnabled) {
                             if (inlineSearch) search(Modifier.width(280.dp)) else {
                                 IconButton(onClick = {
@@ -498,7 +496,9 @@ internal fun MappingOverview(
                                 }
                             }
                         }
-                        if (showPad || showCustom) UsageHeatToggleButton(usageHeatActive, ready, onUsageHeat)
+                        if (showPad || showCustom) {
+                            UsageHeatToggleButton(usageHeatActive, ready, onUsageHeat, showLabel = width >= 545f)
+                        }
                         when {
                             pad == null -> if (!captureBelowTitle) captureActions()
                             !expanded -> AllBindingsButton(ready, compact = width < 360f) { showBindings(false) }
@@ -525,14 +525,15 @@ internal fun MappingOverview(
                                 if (captureReady) "${keyTitle(slot)} · 请按一下设备上的对应按键完成校准。"
                                 else "请连接设备并开启无障碍后再校准。"
                             slot != null -> "${keyTitle(slot)} · 请在「设备与连接 → 诊断与校准」中选择此键并录入信号。"
-                            diagram == DeviceDiagram.Q36Pro && captureReady -> "点击待校准键位，再按一下设备上的对应按键。"
-                            canCalibratePad && captureReady -> "点击待校准键位，再操作设备上的对应控件。"
-                            canCalibratePad -> "连接设备并开启无障碍后，点击待校准键位即可校准。"
+                            selected != null -> if (wide) "映射详情已在右侧打开，可直接编辑动作。"
+                                else "映射详情已在底部打开，可直接编辑动作。"
+                            canCalibratePad && captureReady -> "点击设备键查看或编辑映射。"
+                            canCalibratePad -> readerStatus.ifBlank { "设备输入尚未就绪。" }
                             pad.microKeyboard -> "K 档 · 板载键盘输出。请切到 D 档重新连接以读取手柄键位。"
                             pad.readMicroKeys(settings) -> readerStatus
-                            else -> "在设备校准中选择自动模式以读取手柄键位。"
+                            else -> "请在设备与连接中选择自动读取模式以读取手柄按键。"
                         }
-                        if (status.isNotBlank()) SupportingText("${diagram.title} · $status")
+                        if (status.isNotBlank()) SupportingText(status)
                     }
                     if (searchEnabled && searchExpanded && !inlineSearch) search(Modifier.fillMaxWidth())
                 }

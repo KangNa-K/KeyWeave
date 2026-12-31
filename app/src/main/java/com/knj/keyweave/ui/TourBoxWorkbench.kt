@@ -1,5 +1,6 @@
 package com.knj.keyweave.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,7 +40,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.automirrored.outlined.List
@@ -82,7 +81,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -381,7 +379,7 @@ internal fun TourBoxWorkbench(
         ManagementPanel(modifier, padding = 16.dp) { corners ->
             if (panelDetail != null) {
                 key(panelRotation?.key ?: panelDetail.stableKey) {
-                    LazyColumn(Modifier.fillMaxSize(), userScrollEnabled = interactive) {
+                    LazyColumn(Modifier.fillMaxWidth(), userScrollEnabled = interactive) {
                         item {
                             val inputs = panelRotation?.value?.filter { it.id in allControls }?.map { TourBoxBindingKeys(it) }
                                 ?: listOf(panelDetail)
@@ -398,7 +396,7 @@ internal fun TourBoxWorkbench(
                                 }
                             }
                             TourBoxBindingDetail(
-                                inputs, model, bindings, interactive && canConfigure,
+                                inputs, bindings, interactive && canConfigure,
                                 cornerParent = corners,
                                 rotation = panelRotation?.key,
                                 heroControl = panelDetail.control,
@@ -481,8 +479,11 @@ internal fun TourBoxWorkbench(
         !ready -> null
         editing -> onEditorBack
         else -> ::showOverview
-    }, detailContent = panel, editorContent = editorHolder.content,
+    }, detailContent = panel,
+        editorContent = editorHolder.content.takeIf { editorContent != null || editorProgress > 0f },
         editorProgress = editorProgress,
+        compactDetail = panelDetail != null && editorContent == null && editorProgress == 0f,
+        animateDetailHeight = true,
         heroProgresses = editorKeyForRender?.let { mapOf(it to editorProgress) } ?: emptyMap(),
         panelHeroKeys = buildSet {
             heroDetail?.prefix?.let { add(tourBoxControlHeroKey(it)) }
@@ -530,10 +531,14 @@ internal fun BindingWorkbenchPanes(
     editorProgress: Float = 0f,
     heroProgresses: Map<String, Float> = emptyMap(),
     panelHeroKeys: Set<String> = emptySet(),
+    compactDetail: Boolean = false,
+    animateDetailHeight: Boolean = false,
     overviewContent: @Composable (Modifier, Boolean, Dp) -> Unit,
 ) {
     val reducedMotion = rememberSystemReducedMotion()
     val panelMotionMs = if (reducedMotion) 1 else PANEL_MOTION_MS
+    var lastCompactDetail by remember { mutableStateOf(compactDetail) }
+    SideEffect { if (expanded) lastCompactDetail = compactDetail }
     val dismiss by rememberUpdatedState(onDismiss)
     val collapsed by rememberUpdatedState(onCollapsed)
     var progress by remember { mutableFloatStateOf(if (expanded && !animateOnEnter) 1f else 0f) }
@@ -597,9 +602,15 @@ internal fun BindingWorkbenchPanes(
         }
         overviewContent(Modifier.align(Alignment.TopStart).then(overviewPosition), wide, overviewWidth)
         if (!expanded && !visible) return@BoxWithConstraints
+        val wrapDetail = wide && (if (expanded) compactDetail else lastCompactDetail)
         val panelPosition = if (wide) {
-            Modifier.align(Alignment.CenterEnd).width(detailWidth).fillMaxHeight()
+            val heightMotion = if (animateDetailHeight && !reducedMotion) {
+                Modifier.animateContentSize(tween(180), alignment = Alignment.TopStart)
+            } else Modifier
+            Modifier.align(Alignment.TopEnd).width(detailWidth)
                 .offset { IntOffset((travel * (1f - progress)).roundToInt(), 0) }
+                .then(heightMotion)
+                .then(if (wrapDetail) Modifier else Modifier.fillMaxHeight())
         } else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(bottomPanelHeight).graphicsLayer {
             alpha = progress
             translationY = 20.dp.toPx() * (1f - progress)
@@ -657,13 +668,9 @@ internal fun BindingWorkbenchPanes(
                     Box(Modifier.size(40.dp, 4.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
                 }
             }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                Box(
-                    Modifier.matchParentSize().graphicsLayer {
-                        alpha = (1f - editorProgress).coerceIn(0f, 1f)
-                    },
-                ) {
-                    detailContent(Modifier.fillMaxSize())
+            Box(Modifier.weight(1f, fill = !wrapDetail).fillMaxWidth()) {
+                Box(Modifier.graphicsLayer { alpha = (1f - editorProgress).coerceIn(0f, 1f) }) {
+                    detailContent(if (wrapDetail) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
                 }
                 editorContent?.let { content ->
                     Box(
@@ -683,7 +690,6 @@ internal fun BindingWorkbenchPanes(
 @Composable
 private fun TourBoxBindingDetail(
     inputs: List<TourBoxBindingKeys>,
-    model: TourBoxDiagramModel,
     bindings: Map<TourBoxBindingKeys, List<RuleRow>>,
     ready: Boolean,
     cornerParent: NestedCorners,
@@ -696,26 +702,15 @@ private fun TourBoxBindingDetail(
 ) {
     val keys = inputs.first()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BindingDetailHeader(rotation?.rotationName() ?: keys.label, backEnabled, "返回设备总览", onBack)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            keys.prefix?.let { prefix ->
-                BindingHeroAnchor(
-                    key = tourBoxControlHeroKey(prefix),
-                    endpoint = BindingHeroEndpoint.TARGET,
-                ) {
-                    TourBoxControlGlyph(prefix, model, MaterialTheme.colorScheme.primary)
-                }
-                Text("→", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            (heroControl ?: keys.control).let { control ->
-                BindingHeroAnchor(
-                    key = tourBoxControlHeroKey(control),
-                    endpoint = BindingHeroEndpoint.TARGET,
-                ) {
-                    TourBoxControlGlyph(control, model, MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
+        BindingDetailHeader(
+            control = rotation?.rotationName() ?: keys.control.label(),
+            backEnabled = backEnabled,
+            backLabel = "返回设备总览",
+            onBack = onBack,
+            prefix = keys.prefix?.label(),
+            controlHeroKey = tourBoxControlHeroKey(heroControl ?: keys.control),
+            prefixHeroKey = keys.prefix?.let(::tourBoxControlHeroKey),
+        )
         if (onTune != null) {
             TextButton(onClick = onTune, modifier = Modifier.heightIn(min = 48.dp)) {
                 Icon(Icons.Outlined.Tune, null, Modifier.size(18.dp))
@@ -724,64 +719,16 @@ private fun TourBoxBindingDetail(
         }
         inputs.forEach { input ->
             if (rotation != null) SectionTitle(input.label)
-            val rows = bindings[input].orEmpty().associateBy { it.rule.trigger.gesture }
-            val available = TriggerGesture.entries.filterNot { input.control.rotary && it == TriggerGesture.LONG_PRESS }
-            val present = available.filter { it in rows }
-            val blankPress = present.isEmpty()
-            if (blankPress) {
-                BindingActionSlot(
-                    TriggerGesture.PRESS, null, ready, input.label.takeIf { rotation != null }, cornerParent,
-                    heroKey = tourBoxActionHeroKey(input.control, input.prefix, TriggerGesture.PRESS, null),
-                    onClick = { onEdit(input, TriggerGesture.PRESS, null) },
-                )
-            } else present.forEachIndexed { index, gesture ->
-                val row = rows[gesture]
-                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 8.dp))
-                BindingActionSlot(
-                    gesture, row, ready, input.label.takeIf { rotation != null }, cornerParent,
-                    heroKey = tourBoxActionHeroKey(input.control, input.prefix, gesture, row?.rule?.id),
-                    onClick = { onEdit(input, gesture, row) },
-                )
-            }
-            if (present.any { it != TriggerGesture.PRESS }) {
-                SupportingText("已启用多手势识别，普通动作需要等待手势判定。")
-            }
-            available.filterNot { it in rows || (blankPress && it == TriggerGesture.PRESS) }.forEach { gesture ->
-                TextButton(
-                    onClick = { onEdit(input, gesture, null) },
-                    enabled = ready,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                    Text("添加${gesture.addActionLabel()}动作", Modifier.padding(start = 6.dp))
-                }
-            }
+            BindingGestureSlots(
+                rows = bindings[input].orEmpty(),
+                rotary = input.control.rotary,
+                ready = ready,
+                group = input.label.takeIf { rotation != null },
+                cornerParent = cornerParent,
+                heroKey = { gesture, row -> tourBoxActionHeroKey(input.control, input.prefix, gesture, row?.rule?.id) },
+            ) { gesture, row -> onEdit(input, gesture, row) }
         }
     }
-}
-
-@Composable
-internal fun BindingDetailHeader(
-    title: String,
-    backEnabled: Boolean,
-    backLabel: String,
-    onBack: () -> Unit,
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack, enabled = backEnabled) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = backLabel)
-        }
-        Text(
-            title,
-            modifier = Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-    HorizontalDivider()
 }
 
 @Composable
@@ -819,66 +766,6 @@ internal fun BindingOverviewBack(enabled: Boolean, onBack: () -> Unit) {
     TextButton(onClick = onBack, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) {
         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
         Text("返回设备总览", Modifier.padding(start = 8.dp))
-    }
-}
-
-@Composable
-internal fun BindingActionSlot(
-    gesture: TriggerGesture,
-    row: RuleRow?,
-    ready: Boolean,
-    group: String?,
-    cornerParent: NestedCorners,
-    status: String? = row?.bindingStatus ?: "应用专属".takeIf { row?.rule?.packageName != null },
-    heroKey: String? = null,
-    onClick: () -> Unit,
-) {
-    val slot = cornerParent.child(MaterialTheme.shapes.small)
-    val operation = when {
-        row == null -> "添加绑定"
-        row.inherited -> "查看继承"
-        else -> "编辑绑定"
-    }
-    BindingHeroAnchorIf(heroKey, BindingHeroEndpoint.SOURCE, modifier = Modifier.fillMaxWidth().then(slot.modifier)) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().semantics {
-                contentDescription = listOfNotNull(group, gesture.label(), operation).joinToString(" · ")
-            },
-            shape = slot.shape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            onClick = onClick,
-            enabled = ready,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(gesture.label(), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (row != null) {
-                        row.displayRule.feedbackLabel?.takeIf { it.isNotBlank() }?.let { label ->
-                            Text(label, style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis)
-                        }
-                        RuleOutput(row.displayRule)
-                        status?.let { SupportingText(it) }
-                    } else if (ready) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Outlined.Add, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                            Text("添加绑定", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                        }
-                    } else SupportingText("未绑定")
-                }
-                if (ready && row != null) Icon(
-                    if (row.inherited) Icons.AutoMirrored.Outlined.KeyboardArrowRight else Icons.Outlined.Edit,
-                    contentDescription = null,
-                    modifier = Modifier.padding(top = 28.dp).size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
     }
 }
 

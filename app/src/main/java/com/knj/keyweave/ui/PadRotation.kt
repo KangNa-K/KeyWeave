@@ -2,19 +2,29 @@ package com.knj.keyweave.ui
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
 
 internal enum class PadRotation {
     Normal, Right, Inverted, Left;
@@ -86,17 +96,36 @@ internal fun DeviceDiagram.Pad.rotation(): PadRotation {
 }
 
 @Composable
-internal fun PadRotationButton(diagram: DeviceDiagram.Pad) {
+internal fun PadRotationButton(diagram: DeviceDiagram.Pad, showLabel: Boolean = false) {
     val prefs = LocalContext.current.diagramPreferences()
     val rotation = diagram.rotation()
-    IconButton(
-        modifier = Modifier.semantics { stateDescription = "${rotation.degrees}°" },
-        onClick = {
-            val name = "${diagram.key}.rotation"
-            prefs.edit().putInt(name, (prefs.getInt(name, 0) + 1) % 4).apply()
-        },
-    ) {
-        Icon(Icons.Outlined.RotateRight, "顺时针旋转${diagram.title}设备图")
+    val description = "顺时针旋转${diagram.title}设备图"
+    val rotate = {
+        val name = "${diagram.key}.rotation"
+        prefs.edit().putInt(name, (prefs.getInt(name, 0) + 1) % 4).apply()
+    }
+    if (showLabel) {
+        TextButton(
+            modifier = Modifier.semantics {
+                contentDescription = description
+                stateDescription = "${rotation.degrees}°"
+            },
+            onClick = rotate,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.RotateRight, null, Modifier.size(20.dp))
+                Text("旋转", maxLines = 1, softWrap = false)
+            }
+        }
+    } else {
+        IconButton(
+            modifier = Modifier.semantics { stateDescription = "${rotation.degrees}°" },
+            onClick = rotate,
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.RotateRight, description)
+        }
     }
 }
 

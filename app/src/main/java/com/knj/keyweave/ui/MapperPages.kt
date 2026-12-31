@@ -455,11 +455,15 @@ internal fun DeviceBattery?.batteryLabel(estimateJoyConPercent: Boolean = false)
         DeviceBattery.ChargeState.FULL -> " · 已充满"
         null -> ""
     }
-    val reading = when {
-        battery.joyConLevel != null -> if (estimateJoyConPercent) {
-            "约 ${battery.joyConLevel.estimatedPercent}%"
-        } else battery.joyConLevel.label()
-        battery.tourBoxLevel != null -> when (battery.tourBoxLevel) {
+    return "${battery.batteryReadingLabel(estimateJoyConPercent)}$charge"
+}
+
+internal fun DeviceBattery.batteryReadingLabel(estimateJoyConPercent: Boolean = false): String =
+    when {
+        joyConLevel != null -> if (estimateJoyConPercent) {
+            "约 ${joyConLevel.estimatedPercent}%"
+        } else joyConLevel.label()
+        tourBoxLevel != null -> when (tourBoxLevel) {
             DeviceBattery.TourBoxLevel.FULL -> "满档"
             DeviceBattery.TourBoxLevel.HIGH -> "高档"
             DeviceBattery.TourBoxLevel.MEDIUM -> "中档"
@@ -467,12 +471,10 @@ internal fun DeviceBattery?.batteryLabel(estimateJoyConPercent: Boolean = false)
             DeviceBattery.TourBoxLevel.CRITICAL -> "极低"
         }
         else -> {
-            val approximation = if (battery.approximate) "约 " else ""
-            "$approximation${battery.percent}%"
+            val approximation = if (approximate) "约 " else ""
+            "$approximation$percent%"
         }
     }
-    return "$reading$charge"
-}
 
 internal fun DeviceBattery.JoyConLevel.label(): String = when (this) {
     DeviceBattery.JoyConLevel.EMPTY -> "空电"

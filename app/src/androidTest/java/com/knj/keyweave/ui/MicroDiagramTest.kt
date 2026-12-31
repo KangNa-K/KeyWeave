@@ -96,7 +96,7 @@ class MicroDiagramTest {
             recentPress.value = chord
         }
         val diagram = compose.onNodeWithTag("microDevice").assertIsDisplayed().getUnclippedBoundsInRoot()
-        val detail = compose.onNodeWithText("Y → X").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val detail = compose.onNodeWithContentDescription("Y → X").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("Combination detail should open to the right of the device diagram", detail.left > diagram.right)
         compose.onNodeWithContentDescription("按下 · 添加绑定").performClick()
         compose.runOnIdle {
@@ -131,7 +131,7 @@ class MicroDiagramTest {
         compose.runOnIdle { assertEquals(0, scans.size) }
         compose.onNodeWithTag("microLabel:6").assertContentDescriptionEquals("B，未绑定")
             .performScrollTo().performClick()
-        compose.onNodeWithText("B · 扫描码 305").assertIsDisplayed()
+        compose.onNodeWithContentDescription("B · 识别为 扫描码 305").assertIsDisplayed()
         compose.runOnIdle { assertEquals(0, scans.size) }
         compose.onNodeWithContentDescription("按下 · 添加绑定").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf(305), scans) }
@@ -147,9 +147,9 @@ class MicroDiagramTest {
         compose.onNodeWithText("只看空键").performClick()
         compose.onNodeWithText("扫描码 304").assertDoesNotExist()
         compose.onNodeWithText("扫描码 305").performClick()
-        compose.onNodeWithText("B · 扫描码 305").assertIsDisplayed()
+        compose.onNodeWithContentDescription("B · 识别为 扫描码 305").assertIsDisplayed()
         compose.onNodeWithContentDescription("按下 · 添加绑定").performTouchInput { swipeRight() }
-        compose.onNodeWithText("B · 扫描码 305").assertDoesNotExist()
+        compose.onNodeWithContentDescription("B · 识别为 扫描码 305").assertDoesNotExist()
         compose.onNodeWithText("全部绑定").performClick()
         compose.onNodeWithText("扫描码 304").assertIsDisplayed().performTouchInput { swipeRight() }
         compose.onNodeWithText("全部绑定").assertIsDisplayed()
@@ -203,7 +203,8 @@ class MicroDiagramTest {
         fun assertRightPane(title: String) {
             compose.onNode(isDialog()).assertDoesNotExist()
             val left = compose.onNodeWithTag("microLabel:5").assertIsDisplayed().getUnclippedBoundsInRoot()
-            val heading = compose.onNodeWithText(title)
+            val heading = if ("扫描码" in title) compose.onNodeWithContentDescription(title)
+                else compose.onNodeWithText(title)
             if (!heading.isDisplayed()) heading.performScrollTo()
             val right = heading.assertIsDisplayed().getUnclippedBoundsInRoot()
             assertTrue("Expected $title to the right of the diagram", right.left > left.right)
@@ -218,10 +219,14 @@ class MicroDiagramTest {
             val diagram = compose.onNodeWithTag("microDevice")
             val original = diagram.fetchSemanticsNode().size
             compose.onNodeWithTag("microLabel:5").performClick()
-            assertRightPane("A · 扫描码 304")
+            assertRightPane("A · 识别为 扫描码 304")
+            val pane = compose.onNodeWithTag("bindingDetailPane")
+            val detail = pane.getUnclippedBoundsInRoot()
             assertEquals(original, diagram.fetchSemanticsNode().size)
             compose.onNodeWithContentDescription("按下 · 添加绑定").performClick()
             assertRightPane("新增绑定")
+            val editor = pane.getUnclippedBoundsInRoot()
+            assertTrue("Editor should use more height than the short detail", editor.bottom - editor.top > detail.bottom - detail.top)
             compose.onNodeWithText("选择按键").performScrollTo().performClick()
             compose.onNodeWithContentDescription("Ctrl").performScrollTo().performClick()
             compose.onNodeWithContentDescription("Z").performScrollTo().performClick()
@@ -239,7 +244,7 @@ class MicroDiagramTest {
             compose.onNodeWithText("留在此处").performClick()
             compose.onNodeWithTag("microLabel:5").assertIsSelected()
             compose.onNodeWithText("保存").performClick()
-            assertRightPane("A · 扫描码 304")
+            assertRightPane("A · 识别为 扫描码 304")
             compose.runOnIdle {
                 val rule = backend.state.value.config.activeProfile.rules.single()
                 assertEquals(304, (rule.trigger.control as InputControl.Key).scanCode)
@@ -253,9 +258,9 @@ class MicroDiagramTest {
             compose.onNodeWithText("全部绑定").performClick()
             assertEquals(original, diagram.fetchSemanticsNode().size)
             compose.onNodeWithText("录入按钮").performClick()
-            assertRightPane("B · 扫描码 305")
+            assertRightPane("B · 识别为 扫描码 305")
             compose.onNodeWithContentDescription("双击 · 添加绑定").performTouchInput { swipeRight() }
-            compose.onNodeWithText("B · 扫描码 305").assertDoesNotExist()
+            compose.onNodeWithContentDescription("B · 识别为 扫描码 305").assertDoesNotExist()
         } finally {
             prefs.edit().putString("recent_device", previous).apply()
             scope.cancel()

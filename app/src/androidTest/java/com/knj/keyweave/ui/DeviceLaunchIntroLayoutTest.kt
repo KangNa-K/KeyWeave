@@ -198,7 +198,8 @@ class DeviceLaunchIntroLayoutTest(private val device: DeviceIdentity) {
 
     private fun assertSingleDevice() {
         compose.onAllNodesWithTag(diagramTag, useUnmergedTree = true).assertCountEquals(1)
-        compose.onAllNodesWithContentDescription(keyDescription, useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodes(hasContentDescription(keyDescription) and hasClickAction(), useUnmergedTree = true)
+            .assertCountEquals(1)
         realDevice().assertIsDisplayed()
     }
 

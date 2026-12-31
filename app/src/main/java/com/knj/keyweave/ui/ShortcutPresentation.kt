@@ -20,7 +20,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Adjust
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Gesture
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -164,6 +171,60 @@ internal fun ActionOutput(action: OutputAction, compact: Boolean = false) {
         }
     } else {
         Text(action.label(LocalMenus.current), style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+internal fun BindingRuleOutput(rule: Rule) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (rule.sendMode) {
+            SendMode.STANDARD, SendMode.RELEASE -> BindingOutputRow(rule.action)
+            SendMode.AB -> {
+                BindingOutputRow(rule.action, "按下")
+                rule.extraActions.firstOrNull()?.let { BindingOutputRow(it, "松开") }
+            }
+            SendMode.ROTATION -> rule.actions.forEachIndexed { index, action ->
+                BindingOutputRow(action, "${index + 1}.")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BindingOutputRow(action: OutputAction, step: String? = null) {
+    val colors = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (step != null) {
+            Text(step, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        }
+        BindingArrow()
+        Box(Modifier.weight(1f, fill = false)) {
+            if (action is OutputAction.KeyStroke) {
+                ActionOutput(action)
+            } else {
+                val menu = (action as? OutputAction.OpenMenu)?.let { output ->
+                    LocalMenus.current.firstOrNull { it.id == output.menuId }
+                }
+                val icon = when (action) {
+                    is OutputAction.OpenMenu -> if (menu?.wheel == true) Icons.Outlined.Adjust else Icons.Outlined.Apps
+                    is OutputAction.Macro -> Icons.Outlined.SmartToy
+                    is OutputAction.System -> Icons.Outlined.Settings
+                    is OutputAction.Touch, is OutputAction.PendingTouch -> Icons.Outlined.TouchApp
+                    is OutputAction.Q36MotionDial, is OutputAction.GyroMouseDrag -> Icons.Outlined.Gesture
+                    else -> Icons.AutoMirrored.Outlined.ArrowForward
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(icon, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                    Column {
+                        Text(menu?.name ?: action.label(), style = MaterialTheme.typography.titleSmall)
+                        if (menu != null) {
+                            val type = if (menu.wheel) "环形工具轮" else "自定义菜单"
+                            SupportingText(if (menu.enabled) type else "$type · 已停用")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

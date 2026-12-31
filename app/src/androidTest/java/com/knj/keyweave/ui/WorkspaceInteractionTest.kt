@@ -160,7 +160,9 @@ class WorkspaceInteractionTest {
                 ),
             )
         }
-        compose.onNodeWithText("电量 64% · 充电中", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("64%", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("电量 64% · 充电中", useUnmergedTree = true).assertIsDisplayed()
+        assertDeviceHeaderAlignment(hasBattery = true)
 
         compose.onNode(hasStateDescription("设备已连接") and hasClickAction()).performClick()
         compose.onNode(hasText("电量 约 50%") and hasAnyAncestor(isPopup())).assertIsDisplayed()
@@ -171,18 +173,20 @@ class WorkspaceInteractionTest {
 
         compose.onNodeWithText("所有设备").performClick()
         compose.onNode(hasText(joyCon.name) and hasAnyAncestor(isPopup())).performClick()
-        compose.onNodeWithText("电量 中档 · 充电中", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("中档", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("电量 中档 · 充电中", useUnmergedTree = true).assertIsDisplayed()
 
         compose.onNode(hasStateDescription("设备已连接") and hasClickAction()).performClick()
         compose.onNode(hasText(micro.name) and hasAnyAncestor(isPopup())).performClick()
-        compose.onNodeWithText("电量 约 50%", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("约 50%", useUnmergedTree = true).assertIsDisplayed()
+        assertDeviceHeaderAlignment(hasBattery = true)
         compose.runOnIdle {
             val current = backend.state.value
             backend.state.value = current.copy(devices = current.devices.map {
                 if (it.identity.id == micro.id) it.copy(needsConfirmation = true) else it
             })
         }
-        compose.onNodeWithText("电量 约 50%", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("约 50%", useUnmergedTree = true).assertDoesNotExist()
 
         val refreshesBeforeConfirmation = compose.runOnIdle {
             val current = backend.state.value
@@ -192,7 +196,7 @@ class WorkspaceInteractionTest {
             backend.batteryRefreshes
         }
         compose.waitUntil { backend.batteryRefreshes > refreshesBeforeConfirmation }
-        compose.onNodeWithText("电量 76%", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("76%", useUnmergedTree = true).assertIsDisplayed()
 
         compose.runOnIdle {
             val current = backend.state.value
@@ -200,7 +204,28 @@ class WorkspaceInteractionTest {
                 if (it.identity.id == micro.id) it.copy(connected = false) else it
             })
         }
-        compose.onNodeWithText("电量 76%", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("76%", useUnmergedTree = true).assertDoesNotExist()
+        assertDeviceHeaderAlignment(hasBattery = false)
+    }
+
+    private fun assertDeviceHeaderAlignment(hasBattery: Boolean) {
+        fun bounds(part: String) = compose.onNodeWithTag("workbenchDevice$part", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val name = bounds("Name")
+        val connection = bounds("Connection")
+        val arrow = bounds("Expand")
+        org.junit.Assert.assertEquals(name.center.y, connection.center.y, 1f)
+        org.junit.Assert.assertEquals(name.center.y, arrow.center.y, 1f)
+        if (hasBattery) {
+            val battery = bounds("Battery")
+            val icon = bounds("BatteryIcon")
+            org.junit.Assert.assertEquals(name.center.y, icon.center.y, 1f)
+            org.junit.Assert.assertEquals(name.center.y, battery.center.y, 1f)
+            org.junit.Assert.assertTrue(battery.height < name.height)
+            org.junit.Assert.assertTrue(arrow.right < icon.left && icon.right < battery.left)
+        } else {
+            compose.onNodeWithTag("workbenchDeviceBattery", useUnmergedTree = true).assertDoesNotExist()
+        }
     }
 
     @Test fun backClosesDrawerBeforeLeavingMenuManager() {
@@ -228,7 +253,8 @@ class WorkspaceInteractionTest {
             }
         }
         fun detail(title: String) = compose.onNode(
-            hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading), useUnmergedTree = true,
+            hasContentDescription(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading),
+            useUnmergedTree = true,
         ).performScrollTo().assertIsDisplayed()
         press(TourBoxControl.TOP, 1)
         detail("Top 顶键")

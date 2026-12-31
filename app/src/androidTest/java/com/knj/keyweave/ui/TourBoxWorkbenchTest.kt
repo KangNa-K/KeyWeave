@@ -16,6 +16,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -68,14 +69,13 @@ class TourBoxWorkbenchTest {
     }
 
     @Test
-    fun emptyDetailOnlyShowsPressSlotAndExplicitAddActions() {
+    fun emptyDetailShowsGroupedAddRows() {
         showWorkbench()
         tapDeviceControl(SHORT)
         assertDetail("Short 短键")
-        compose.onNode(hasContentDescription("双击 · 添加绑定"), useUnmergedTree = true).assertDoesNotExist()
-        compose.onNode(hasContentDescription("长按 · 添加绑定"), useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("添加按下动作").assertDoesNotExist()
-        compose.onNodeWithText("添加双击动作").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("按下 · 添加绑定").assertIsDisplayed()
+        compose.onNodeWithContentDescription("长按 · 添加绑定").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("双击 · 添加绑定").performScrollTo().assertIsDisplayed().performClick()
         assertEditRequests(listOf(EditRequest(SHORT, null, TriggerGesture.DOUBLE)))
     }
 
@@ -313,7 +313,7 @@ class TourBoxWorkbenchTest {
     }
 
     private fun detailHeading(title: String): SemanticsMatcher =
-        hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        hasContentDescription(title) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
 
     private fun addPressBinding() {
         compose.onNode(

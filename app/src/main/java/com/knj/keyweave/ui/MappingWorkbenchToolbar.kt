@@ -30,6 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Battery0Bar
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Public
@@ -54,11 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +71,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.constrainWidth
 import com.knj.keyweave.model.DeviceBattery
@@ -148,8 +154,8 @@ internal fun MappingWorkbenchToolbar(
                 WorkbenchPicker(
                     "设备", devices, selectedDevice, ready, onDevice,
                     onTourBoxModelPicker = onModelPicker.takeIf { tourBox },
-                    connected = deviceConnected, icon = null, onRemove = onRemoveDevice,
-                    modifier = Modifier.weight(1.4f, fill = !singleRow).widthIn(max = 300.dp), narrow = narrow,
+                    connected = deviceConnected, icon = null, onRemove = onRemoveDevice, devicePicker = true,
+                    modifier = Modifier.weight(1.6f, fill = !singleRow).widthIn(max = 380.dp), narrow = narrow,
                 )
                 if (singleRow) {
                     VerticalDivider(Modifier.height(20.dp))
@@ -231,6 +237,7 @@ internal fun WorkbenchPicker(
     onRemove: ((String) -> Unit)? = null,
     onPlanAction: ((PlanAction) -> Unit)? = null,
     selectedDescription: String? = null,
+    devicePicker: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -241,29 +248,41 @@ internal fun WorkbenchPicker(
             modifier = Modifier.semantics {
                 if (connected != null) stateDescription = if (connected) "设备已连接" else "设备未连接"
             }) {
-            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = if (narrow) 4.dp else 10.dp),
+            val inset = if (narrow) 4.dp else 10.dp
+            val gap = if (narrow) 3.dp else 7.dp
+            val name = selectedChoice?.label ?: label
+            Row(
+                Modifier.heightIn(min = 48.dp).padding(horizontal = inset),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 3.dp else 7.dp)) {
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
                 if (connected != null) {
                     val indicator = if (connected) colors.tertiary else colors.outline
-                    Box(Modifier.size(16.dp).background(indicator.copy(alpha = .14f), CircleShape),
-                        contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(16.dp).testTag("workbenchDeviceConnection")
+                            .background(indicator.copy(alpha = .14f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Box(Modifier.size(8.dp).background(indicator, CircleShape))
                     }
                 } else if (!narrow && icon != null) {
                     Icon(icon, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
                 }
-                Column(Modifier.weight(1f, fill = false)) {
-                    Text(selectedChoice?.label ?: label,
-                        style = if (narrow) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
-                        fontWeight = if (icon == null) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    selectedChoice?.battery?.let { battery ->
-                        Text("电量 ${battery.batteryLabel()}", color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
+                Text(
+                    name, Modifier.weight(1f, fill = false)
+                        .then(if (devicePicker) Modifier.testTag("workbenchDeviceName") else Modifier),
+                    style = if (narrow && !devicePicker) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                    fontWeight = if (icon == null) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    Icons.Outlined.ExpandMore, null, Modifier.size(17.dp)
+                        .then(if (devicePicker) Modifier.testTag("workbenchDeviceExpand") else Modifier),
+                    tint = colors.onSurfaceVariant,
+                )
+                if (devicePicker && selectedChoice?.battery != null) {
+                    WorkbenchBatteryIndicator(selectedChoice.battery)
                 }
-                Icon(Icons.Outlined.ExpandMore, null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -321,6 +340,41 @@ internal fun WorkbenchPicker(
                 DropdownMenuItem(text = { Text(extraLabel) }, onClick = { expanded = false; onExtra() })
             }
         }
+    }
+}
+
+@Composable
+private fun WorkbenchBatteryIndicator(battery: DeviceBattery) {
+    val colors = MaterialTheme.colorScheme
+    val percent = battery.percent
+    val color = when {
+        (percent != null && percent <= 10) ||
+            battery.joyConLevel in listOf(DeviceBattery.JoyConLevel.EMPTY, DeviceBattery.JoyConLevel.CRITICAL) ||
+            battery.tourBoxLevel == DeviceBattery.TourBoxLevel.CRITICAL -> colors.error
+        (percent != null && percent <= 20) || battery.joyConLevel == DeviceBattery.JoyConLevel.LOW ||
+            battery.tourBoxLevel == DeviceBattery.TourBoxLevel.LOW ->
+            if (isManagementDarkTheme()) Color(0xFFFFB25E) else Color(0xFF9B4C08)
+        else -> colors.onSurfaceVariant
+    }
+    val charging = battery.chargeState == DeviceBattery.ChargeState.CHARGING
+    Row(
+        Modifier.semantics { contentDescription = "电量 ${battery.batteryLabel()}" }
+            .background(colors.surfaceContainerHigh, CircleShape)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(Modifier.size(16.dp).testTag("workbenchDeviceBatteryIcon"), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Battery0Bar, null, Modifier.size(16.dp).rotate(90f), tint = color)
+            if (charging) Icon(Icons.Outlined.Bolt, null, Modifier.size(7.dp), tint = color)
+        }
+        Text(
+            battery.batteryReadingLabel(),
+            modifier = Modifier.testTag("workbenchDeviceBattery"),
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+            color = color,
+            maxLines = 1,
+        )
     }
 }
 

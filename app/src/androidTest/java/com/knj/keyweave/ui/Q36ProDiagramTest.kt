@@ -1,6 +1,9 @@
 package com.knj.keyweave.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -9,13 +12,21 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import android.view.KeyEvent
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.DpSize
+import com.knj.keyweave.model.AccentPalette
+import com.knj.keyweave.model.AppearanceSettings
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.HidSettings
 import com.knj.keyweave.model.InputControl
+import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.OutputAction
 import com.knj.keyweave.model.PhysicalControl
 import com.knj.keyweave.model.Rule as MappingRule
+import com.knj.keyweave.model.ScopedPlans
+import com.knj.keyweave.model.SendMode
 import com.knj.keyweave.model.SystemAction
+import com.knj.keyweave.model.ThemeMode
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.Trigger
 import com.knj.keyweave.model.slotKey
@@ -239,6 +250,116 @@ class Q36ProDiagramTest {
         compose.onNodeWithContentDescription("按下 · 添加绑定").assertIsDisplayed()
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun releaseDetailShowsThePhysicalKeyAndOutputAcrossThemes() {
+        val q36 = device.copy(name = "Q36 Pro for KM Keyboard")
+        val key = slotKey(9)
+        val settings = HidSettings(bindings = listOf(PhysicalControl(9, InputControl.Key(KeyEvent.KEYCODE_L, 38))))
+        val rule = MappingRule(
+            "brush", q36.id, Trigger(key),
+            action = OutputAction.KeyStroke(listOf(KeyEvent.KEYCODE_B)), sendMode = SendMode.RELEASE,
+        )
+        val entries = listOf(RuleRow(rule)).mappingOverviewEntries()
+        val appearance = mutableStateOf(AppearanceSettings(themeMode = ThemeMode.LIGHT))
+        val fontScale = mutableStateOf(1f)
+        val selected = mutableStateOf<String?>(entries.single().id)
+        val battery = mutableStateOf(DeviceBattery(75, approximate = true))
+        var edited: RuleRow? = null
+        compose.setContent {
+            DeviceConfigurationOverride(
+                DeviceConfigurationOverride.ForcedSize(DpSize(1280.dp, 800.dp)) then
+                    DeviceConfigurationOverride.FontScale(fontScale.value),
+            ) {
+                KeyWeaveManagementTheme(appearance.value) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Column {
+                            MappingWorkbenchToolbar(
+                                state = UiState(MappingConfig(), accessibility = AccessibilityStatus.CONNECTED),
+                                devices = listOf(WorkbenchChoice(q36.id, q36.name, battery = battery.value)),
+                                selectedDevice = q36.id, scopes = emptyList(), selectedScope = null,
+                                ready = true, width = 1280f, deviceConnected = true, onModelPicker = {},
+                                onDevice = {}, onRemoveDevice = {}, plans = ScopedPlans(q36.id, null),
+                                onPlan = {}, onPlanAction = {}, onScope = {}, onRemoveScope = {},
+                                onChooseApp = {}, onPause = {}, onAccess = {},
+                            )
+                            MappingOverview(
+                                entries = entries, devices = mapOf(q36.id to q36), selectedId = selected.value,
+                                ready = true, captureReady = true, capturing = false, pad = q36,
+                                settings = settings, onSelect = { selected.value = it }, onCapture = {},
+                                onBinding = { _, _, row -> edited = row },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val pane = compose.onNodeWithTag("bindingDetailPane")
+        val diagram = compose.onNodeWithTag("q36ProDevice")
+        val heading = compose.onNodeWithContentDescription("L · 识别为 K9")
+        val card = compose.onNodeWithContentDescription("单击 · 编辑绑定")
+        fun assertToolbarAlignment() {
+            val name = compose.onNodeWithTag("workbenchDeviceName", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            for (label in listOf("全局", "默认方案")) {
+                val neighbor = compose.onNodeWithText(label, useUnmergedTree = true)
+                    .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertEquals(label, name.center.y, neighbor.center.y, 1f)
+            }
+            for (tag in listOf("workbenchDeviceConnection", "workbenchDeviceExpand", "workbenchDeviceBatteryIcon", "workbenchDeviceBattery")) {
+                val part = compose.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
+                    .fetchSemanticsNode().boundsInRoot
+                assertEquals(tag, name.center.y, part.center.y, 1f)
+            }
+        }
+
+        assertToolbarAlignment()
+        heading.assertIsDisplayed()
+        compose.onNodeWithText("映射详情已在右侧打开，可直接编辑动作。").assertIsDisplayed()
+        compose.onNodeWithText("点击待校准键位，再按一下设备上的对应按键。").assertDoesNotExist()
+        compose.onNodeWithText("旋转").assertIsDisplayed()
+        compose.onNodeWithText("热度").assertIsDisplayed()
+        card.assertIsDisplayed()
+        compose.onNodeWithText("编辑", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("抬起发送", useUnmergedTree = true).assertIsDisplayed()
+        val labelBounds = compose.onNodeWithTag("q36ProLabel:9").getUnclippedBoundsInRoot()
+        assertTrue(labelBounds.bottom - labelBounds.top >= 48.dp)
+        compose.onNode(
+            hasContentDescription("B") and hasAnyAncestor(hasContentDescription("单击 · 编辑绑定")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        val light = pane.getUnclippedBoundsInRoot()
+        assertTrue(light.left > diagram.getUnclippedBoundsInRoot().right)
+        assertTrue(light.bottom - light.top < 400.dp)
+        val addLongPress = compose.onNodeWithContentDescription("长按 · 添加绑定").assertIsDisplayed()
+        assertEquals(16f, (light.bottom - addLongPress.getUnclippedBoundsInRoot().bottom).value, 1f)
+        snapshot("workbench-q36-light.png")
+
+        compose.runOnIdle {
+            appearance.value = appearance.value.copy(themeMode = ThemeMode.DARK, accentPalette = AccentPalette.TEAL)
+            battery.value = DeviceBattery(18, chargeState = DeviceBattery.ChargeState.CHARGING)
+        }
+        heading.assertIsDisplayed()
+        assertToolbarAlignment()
+        snapshot("workbench-q36-dark-teal.png")
+
+        compose.runOnIdle {
+            appearance.value = appearance.value.copy(themeMode = ThemeMode.LIGHT, accentPalette = AccentPalette.PURPLE)
+            battery.value = DeviceBattery(9)
+            fontScale.value = 1.5f
+        }
+        heading.assertIsDisplayed()
+        assertToolbarAlignment()
+        for (label in listOf("旋转", "热度")) {
+            val bounds = compose.onNodeWithText(label).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$label should stay on one line at large text", bounds.bottom - bounds.top < 44.dp)
+            assertTrue("$label should retain its full width at large text", bounds.right - bounds.left > bounds.bottom - bounds.top)
+        }
+        snapshot("workbench-q36-large-purple.png")
+        card.performClick()
+        compose.runOnIdle { assertEquals(rule, edited?.rule) }
+    }
+
     @Test fun selectingUncalibratedButtonStartsDirectCalibration() {
         val requestedSlots = mutableListOf<Int>()
         compose.setContent {
@@ -250,8 +371,50 @@ class Q36ProDiagramTest {
             )
         }
 
+        compose.onNodeWithText("点击设备键查看或编辑映射。").assertIsDisplayed()
+        compose.onNodeWithText("点击待校准键位，再按一下设备上的对应按键。").assertDoesNotExist()
         compose.onNodeWithTag("q36ProLabel:7").performClick()
+        compose.onNodeWithText("请按一下设备上的对应按键完成校准。", substring = true).assertIsDisplayed()
 
         compose.runOnIdle { assertEquals(listOf(7), requestedSlots) }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun narrowLargeTextKeepsTheSelectedBindingAccessible() {
+        val q36 = device.copy(name = "Q36 Pro for KM Keyboard")
+        val key = slotKey(9)
+        val settings = HidSettings(bindings = listOf(PhysicalControl(9, InputControl.Key(KeyEvent.KEYCODE_L, 38))))
+        val rule = MappingRule(
+            "brush", q36.id, Trigger(key), action = OutputAction.KeyStroke(listOf(KeyEvent.KEYCODE_B)),
+            sendMode = SendMode.RELEASE,
+        )
+        val entry = listOf(RuleRow(rule)).mappingOverviewEntries().single()
+        val selected = mutableStateOf<String?>(null)
+        compose.setContent {
+            DeviceConfigurationOverride(
+                DeviceConfigurationOverride.ForcedSize(DpSize(560.dp, 1000.dp)) then
+                    DeviceConfigurationOverride.FontScale(1.5f),
+            ) {
+                KeyWeaveManagementTheme {
+                    Surface(Modifier.fillMaxSize()) {
+                        MappingOverview(
+                            entries = listOf(entry), devices = mapOf(q36.id to q36), selectedId = selected.value,
+                            ready = true, captureReady = true, capturing = false, pad = q36, settings = settings,
+                            onSelect = { selected.value = it }, onCapture = {}, onBinding = { _, _, _ -> },
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithTag("q36ProLabel:9").performScrollTo().assertIsDisplayed().performClick()
+        val root = compose.onRoot().getUnclippedBoundsInRoot()
+        val pane = compose.onNodeWithTag("bindingDetailPane").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(root.left.value, pane.left.value, 1f)
+        assertTrue(pane.right.value - pane.left.value >= 480f)
+        assertTrue(pane.top.value > root.top.value)
+        compose.onNodeWithText("映射详情已在底部打开，可直接编辑动作。").assertIsDisplayed()
+        compose.onNodeWithContentDescription("L · 识别为 K9").assertIsDisplayed()
+        compose.onNodeWithContentDescription("单击 · 编辑绑定").performScrollTo().assertIsDisplayed()
     }
 }
