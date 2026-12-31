@@ -334,8 +334,9 @@ internal fun DevicesPage(
                         StatusLabel(status)
                     }
                     if (isConnected && !needsConfirmation) {
+                        val battery = state.deviceBatteries[inspectionDevice.id]
                         Text(
-                            "设备电量 · ${state.deviceBatteries[inspectionDevice.id].batteryLabel()}",
+                            "设备电量 · ${battery.batteryLabel(estimateJoyConPercent = true)}",
                             Modifier.testTag("deviceBattery/${inspectionDevice.id}"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -433,7 +434,9 @@ private fun DeviceGroup(
                         Text(device.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(device.transport.label(), style = MaterialTheme.typography.bodySmall)
                         if (showBattery) {
-                            Text("电量 ${batteries[device.id].batteryLabel()}", style = MaterialTheme.typography.bodySmall)
+                            val battery = batteries[device.id]
+                            Text("电量 ${battery.batteryLabel(estimateJoyConPercent = true)}",
+                                style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     if (selected) Icon(Icons.Outlined.CheckCircle, null, Modifier.size(20.dp))
@@ -443,7 +446,7 @@ private fun DeviceGroup(
     }
 }
 
-internal fun DeviceBattery?.batteryLabel(): String {
+internal fun DeviceBattery?.batteryLabel(estimateJoyConPercent: Boolean = false): String {
     val battery = this ?: return "暂不可读"
     val charge = when (battery.chargeState) {
         DeviceBattery.ChargeState.CHARGING -> " · 充电中"
@@ -452,7 +455,9 @@ internal fun DeviceBattery?.batteryLabel(): String {
         DeviceBattery.ChargeState.FULL -> " · 已充满"
         null -> ""
     }
-    val reading = battery.joyConLevel?.let { "约 ${it.estimatedPercent}%" } ?: run {
+    val reading = battery.joyConLevel?.let { level ->
+        if (estimateJoyConPercent) "约 ${level.estimatedPercent}%" else level.label()
+    } ?: run {
         val approximation = if (battery.approximate) "约 " else ""
         "$approximation${battery.percent}%"
     }

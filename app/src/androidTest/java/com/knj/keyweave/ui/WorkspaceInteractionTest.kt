@@ -146,22 +146,34 @@ class WorkspaceInteractionTest {
     }
 
     @Test fun workbenchShowsLiveBatteryForSelectedAndConnectedDevices() {
+        val joyCon = DeviceIdentity("workspace-joycon", "Joy-Con (R)", Transport.HID, 0x057e, 0x2007)
         launch()
         compose.runOnIdle {
             org.junit.Assert.assertTrue(backend.batteryRefreshes > 0)
-            backend.state.value = backend.state.value.copy(deviceBatteries = mapOf(
-                tourBox.id to DeviceBattery(64, DeviceBattery.ChargeState.CHARGING),
-                micro.id to DeviceBattery(50, approximate = true),
-            ))
+            val current = backend.state.value
+            backend.state.value = current.copy(
+                devices = current.devices + UiDevice(joyCon),
+                deviceBatteries = mapOf(
+                    tourBox.id to DeviceBattery(64, DeviceBattery.ChargeState.CHARGING),
+                    micro.id to DeviceBattery(50, approximate = true),
+                    joyCon.id to joyConBattery(0x76),
+                ),
+            )
         }
         compose.onNodeWithText("电量 64% · 充电中", useUnmergedTree = true).assertIsDisplayed()
 
         compose.onNode(hasStateDescription("设备已连接") and hasClickAction()).performClick()
         compose.onNode(hasText("电量 约 50%") and hasAnyAncestor(isPopup())).assertIsDisplayed()
+        compose.onNode(hasText("电量 中档 · 充电中") and hasAnyAncestor(isPopup())).assertIsDisplayed()
         compose.onNodeWithText("所有设备").performClick()
         compose.onNodeWithText("${micro.name} · 电量 约 50%").assertIsDisplayed()
+        compose.onNodeWithText("${joyCon.name} · 电量 中档 · 充电中").assertIsDisplayed()
 
         compose.onNodeWithText("所有设备").performClick()
+        compose.onNode(hasText(joyCon.name) and hasAnyAncestor(isPopup())).performClick()
+        compose.onNodeWithText("电量 中档 · 充电中", useUnmergedTree = true).assertIsDisplayed()
+
+        compose.onNode(hasStateDescription("设备已连接") and hasClickAction()).performClick()
         compose.onNode(hasText(micro.name) and hasAnyAncestor(isPopup())).performClick()
         compose.onNodeWithText("电量 约 50%", useUnmergedTree = true).assertIsDisplayed()
         compose.runOnIdle {
