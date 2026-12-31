@@ -247,7 +247,7 @@ class Q36MotionOperationTest {
         session.operation.advanceBy(5_000L)
 
         assertEquals(listOf<DeviceBattery?>(null, null), session.results)
-        assertEquals(1, session.reads)
+        assertEquals(1, session.gattReads)
         assertEquals(1, session.writes)
 
         val reading = DeviceBattery(percent = 70)
@@ -257,7 +257,7 @@ class Q36MotionOperationTest {
         assertEquals(2, session.writes)
         session.operation.advanceBy(6_000L)
         assertFalse(session.operation.operation.finished)
-        assertEquals(1, session.reads)
+        assertEquals(1, session.gattReads)
         stream.cancel()
         session.operation.drain()
         stream.join()
@@ -278,6 +278,128 @@ class Q36MotionOperationTest {
         assertEquals(1, session.operation.releases)
     }
 
+    @Test fun vendorBatteryReplyBeforeWritePacingDoesNotInterruptPolling() = runBlocking {
+        val session = BatterySession(hasStandardBattery = false)
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { session.run() }
+        try {
+            session.operation.advanceBy(0L)
+            session.battery.read(session.results::add)
+            session.operation.advanceBy(120L)
+
+            val reading = DeviceBattery(percent = 75, approximate = true)
+            session.battery.completeRead(DeviceBattery(percent = 50))
+            session.battery.acceptVendorReply(reading)
+            assertTrue(session.results.isEmpty())
+            assertEquals(1, session.writes)
+
+            session.operation.advanceBy(120L)
+            assertEquals(listOf(reading), session.results)
+            assertEquals(2, session.writes)
+        } finally {
+            stream.cancel()
+            session.operation.drain()
+            stream.join()
+        }
+    }
+
+    @Test fun missingVendorBatteryReplyLeavesPollingRunningAndCanBeRetried() = runBlocking {
+        val session = BatterySession(hasStandardBattery = false)
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { session.run() }
+        try {
+            session.operation.advanceBy(0L)
+            session.battery.read(session.results::add)
+            session.operation.advanceBy(5_000L)
+            assertEquals(listOf<DeviceBattery?>(null), session.results)
+            assertTrue(session.writes > 2)
+
+            val reading = DeviceBattery(percent = 100, approximate = true)
+            session.battery.acceptVendorReply(reading)
+            assertEquals(1, session.results.size)
+            session.battery.read(session.results::add)
+            session.operation.advanceBy(240L)
+            session.battery.acceptVendorReply(reading)
+            assertEquals(listOf(null, reading), session.results)
+            assertEquals(2, session.vendorReads)
+            assertFalse(session.operation.operation.finished)
+        } finally {
+            stream.cancel()
+            session.operation.drain()
+            stream.join()
+        }
+    }
+
+    @Test fun failedStandardBatteryCallbackFallsBackBeforeResumingPolling() = runBlocking {
+        val session = BatterySession()
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { session.run() }
+        try {
+            session.operation.advanceBy(0L)
+            session.battery.read(session.results::add)
+            session.battery.read(session.results::add)
+            session.operation.advanceBy(120L)
+            assertEquals(1, session.gattReads)
+            assertEquals(0, session.vendorReads)
+
+            session.complete(null)
+            assertEquals(1, session.vendorReads)
+            val reading = DeviceBattery(percent = 75, approximate = true)
+            session.battery.acceptVendorReply(reading)
+            assertTrue(session.results.isEmpty())
+            assertEquals(1, session.writes)
+
+            session.operation.advanceBy(120L)
+            assertEquals(listOf(reading, reading), session.results)
+            assertEquals(2, session.writes)
+            session.operation.advanceBy(10_000L)
+            assertFalse(session.operation.operation.finished)
+        } finally {
+            stream.cancel()
+            session.operation.drain()
+            stream.join()
+        }
+    }
+
+    @Test fun rejectedVendorFallbackResumesPollingAndCompletesTheRead() = runBlocking {
+        val session = BatterySession(vendorWriteAccepted = false)
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { session.run() }
+        try {
+            session.operation.advanceBy(0L)
+            session.battery.read(session.results::add)
+            session.operation.advanceBy(120L)
+
+            session.complete(null)
+
+            assertEquals(1, session.vendorReads)
+            assertEquals(listOf<DeviceBattery?>(null), session.results)
+            assertEquals(2, session.writes)
+        } finally {
+            stream.cancel()
+            session.operation.drain()
+            stream.join()
+        }
+    }
+
+    @Test fun failedStandardBatteryCallbackAfterTimeoutReleasesPollingWithoutAQuery() = runBlocking {
+        val session = BatterySession()
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { session.run() }
+        try {
+            session.operation.advanceBy(0L)
+            session.battery.read(session.results::add)
+            session.operation.advanceBy(5_000L)
+            assertEquals(listOf<DeviceBattery?>(null), session.results)
+            assertEquals(1, session.writes)
+
+            session.complete(null)
+
+            assertEquals(0, session.vendorReads)
+            assertEquals(listOf<DeviceBattery?>(null), session.results)
+            assertEquals(2, session.writes)
+        } finally {
+            stream.cancel()
+            session.operation.drain()
+            stream.join()
+        }
+    }
+
     @Test fun disconnectCompletesBatteryRequestBeforeItsQueuedSubmissionRuns() = runBlocking {
         val session = BatterySession()
         val stream = async(start = CoroutineStart.UNDISPATCHED) { runCatching { session.run() } }
@@ -289,7 +411,8 @@ class Q36MotionOperationTest {
 
         assertEquals("disconnected", stream.await().exceptionOrNull()?.message)
         assertEquals(listOf<DeviceBattery?>(null), session.results)
-        assertEquals(0, session.reads)
+        assertEquals(0, session.gattReads)
+        assertEquals(0, session.vendorReads)
         assertEquals(1, session.operation.releases)
     }
 
@@ -1466,16 +1589,20 @@ class Q36MotionOperationTest {
         }
     }
 
-    private class BatterySession {
-        var reads = 0
+    private class BatterySession(
+        private val hasStandardBattery: Boolean = true,
+        private val vendorWriteAccepted: Boolean = true,
+    ) {
+        var gattReads = 0
+        var vendorReads = 0
         var writes = 0
-        var gattReading = false
+        var gattBusy = false
         val results = mutableListOf<DeviceBattery?>()
         val operation = Session(onRelease = ::close)
         private val polling = Q36InputPolling(
             schedule = { delay, action -> operation.operation.post(delay, action) },
             request = { _, complete ->
-                assertFalse("poll write while GATT is reading", gattReading)
+                assertFalse("poll write while GATT is reading or writing battery data", gattBusy)
                 writes++
                 operation.operation.post(120L, complete)
                 true
@@ -1486,10 +1613,24 @@ class Q36MotionOperationTest {
         val battery = Q36InputBatteryRead(
             polling = polling,
             schedule = { delay, action -> operation.operation.post(delay, action) },
-            request = {
-                reads++
-                gattReading = true
-                true
+            requestGattRead = {
+                if (hasStandardBattery) {
+                    gattReads++
+                    gattBusy = true
+                }
+                hasStandardBattery
+            },
+            requestVendorBattery = { onVendorWriteComplete ->
+                assertFalse("vendor query while the GATT battery read is pending", gattBusy)
+                vendorReads++
+                if (vendorWriteAccepted) {
+                    gattBusy = true
+                    operation.operation.post(120L) {
+                        gattBusy = false
+                        onVendorWriteComplete()
+                    }
+                }
+                vendorWriteAccepted
             },
             onStalled = { operation.operation.fail(IllegalStateException("stalled battery read")) },
         )
@@ -1499,9 +1640,9 @@ class Q36MotionOperationTest {
             battery.onPollingStarted()
         }
 
-        fun complete(reading: DeviceBattery) {
-            gattReading = false
-            battery.complete(reading)
+        fun complete(reading: DeviceBattery?) {
+            gattBusy = false
+            battery.completeRead(reading)
         }
 
         private fun close() {

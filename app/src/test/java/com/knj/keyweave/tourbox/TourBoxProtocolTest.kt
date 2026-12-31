@@ -1,5 +1,6 @@
 package com.knj.keyweave.tourbox
 
+import com.knj.keyweave.model.DeviceBattery
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -8,6 +9,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TourBoxProtocolTest {
+    @Test
+    fun bleUnlockRepliesCarryBatteryWithoutInputEvents() {
+        val elite = "6bcf31626a40b6ee28c36c50f000000000000001000102040000".hexToByteArray()
+        val lite = "78cf316709b685cb1ac268bdf00000001400".hexToByteArray()
+        val levels = listOf(
+            0xF0 to DeviceBattery.TourBoxLevel.FULL,
+            0xF1 to DeviceBattery.TourBoxLevel.HIGH,
+            0xF2 to DeviceBattery.TourBoxLevel.MEDIUM,
+            0xF3 to DeviceBattery.TourBoxLevel.LOW,
+            0xF4 to DeviceBattery.TourBoxLevel.CRITICAL,
+        )
+        for (frame in listOf(elite, elite.copyOf(20), lite)) {
+            for ((status, level) in levels) {
+                val packet = frame.copyOf().apply { this[12] = status.toByte() }
+                assertEquals(DeviceBattery(tourBoxLevel = level), TourBoxProtocol.decodeBleBattery(packet))
+                assertNull(TourBoxProtocol.decodeBleNotification(packet))
+            }
+        }
+    }
+
+    @Test
+    fun bleBatteryIgnoresInputAndMalformedReplies() {
+        val reply = "6bcf31626a40b6ee28c36c50f000000000000001".hexToByteArray()
+        val packets = listOf(
+            byteArrayOf(),
+            "028244c4".hexToByteArray(),
+            reply.copyOf(13),
+            reply.copyOf().apply { this[12] = 0xF5.toByte() },
+            reply.copyOf().apply { this[13] = 0x01 },
+            ByteArray(20).apply { this[12] = 0xF0.toByte() },
+        )
+        packets.forEach { assertNull(TourBoxProtocol.decodeBleBattery(it)) }
+    }
+
     @Test
     fun reportedLitePacketsDoNotProduceButtonEvents() {
         val packets = listOf(

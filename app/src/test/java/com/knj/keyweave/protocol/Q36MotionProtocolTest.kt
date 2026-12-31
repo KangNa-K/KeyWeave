@@ -1,6 +1,7 @@
 package com.knj.keyweave.protocol
 
 import com.knj.keyweave.model.ConfigStore
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.HidSettings
 import com.knj.keyweave.model.MappingConfig
@@ -9,6 +10,7 @@ import com.knj.keyweave.model.Transport
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,6 +35,17 @@ class Q36MotionProtocolTest {
         assertTrue(settings.leftJoystick)
         assertFalse(settings.gyroscopeMapping)
         assertTrue(settings.mapsMotionToStick)
+    }
+
+    @Test fun decodesCapturedQ36BatteryPercent() {
+        assertArrayEquals(byteArrayOf(0x10, 0x03, 0x32), Q36BatteryProtocol.request)
+        assertEquals(DeviceBattery(percent = 75, approximate = true), Q36BatteryProtocol.parse(byteArrayOf(0x10, 5, 0x32, 75, 0)))
+        assertEquals(DeviceBattery(percent = 100, approximate = true), Q36BatteryProtocol.parse(byteArrayOf(0x10, 5, 0x32, 100, 0)))
+        assertNull(Q36BatteryProtocol.parse(byteArrayOf(0x10, 5, 0x32, 5, 1)))
+        assertNull(Q36BatteryProtocol.parse(byteArrayOf(0x10, 5, 0x32, 0)))
+        assertNull(Q36BatteryProtocol.parse(byteArrayOf(0x10, 4, 0x32, 5, 1)))
+        assertNull(Q36BatteryProtocol.parse(byteArrayOf(0x10, 5, 0x07, 5, 1)))
+        assertNull(Q36BatteryProtocol.parse(byteArrayOf(0x10, 5, 0x32, 0xFF.toByte(), 0)))
     }
 
     @Test fun alreadyIsolatedInputReadsFreshConfigurationAndSkipsTheWrite() {

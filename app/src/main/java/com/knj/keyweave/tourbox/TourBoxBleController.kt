@@ -315,6 +315,7 @@ internal class TourBoxBleController(
         private var hapticWriteFailed = false
         private var packetIndex = 0
         private var batteryCharacteristic: BluetoothGattCharacteristic? = null
+        private val batteryReadings = TourBoxBatteryReadings()
         private var batteryReadOutstanding = false
         private var batteryReadPending = false
         private var hapticsPending = false
@@ -418,11 +419,9 @@ internal class TourBoxBleController(
                 if (characteristic !== batteryCharacteristic || !batteryReadOutstanding) return@postGatt
                 mainHandler.removeCallbacks(stalledBatteryRead)
                 batteryReadOutstanding = false
-                connectedIdentity()?.let { identity ->
-                    onBattery(identity, if (status == BluetoothGatt.GATT_SUCCESS) {
-                        BluetoothBatteryLevel.parse(value)
-                    } else null)
-                }
+                val battery = if (status == BluetoothGatt.GATT_SUCCESS) BluetoothBatteryLevel.parse(value) else null
+                val reading = batteryReadings.completeStandardRead(battery)
+                connectedIdentity()?.let { onBattery(it, reading) }
                 if (hapticsPending) {
                     hapticsPending = false
                     applyHaptics()
@@ -681,20 +680,17 @@ internal class TourBoxBleController(
         }
 
         fun readBattery() = bluetoothCall {
+            val characteristic = batteryCharacteristic ?: return@bluetoothCall
             if (!isReady || batteryReadOutstanding) {
                 if (acceptsInput) batteryReadPending = true
                 return@bluetoothCall
             }
             val identity = connectedIdentity()
-            val characteristic = batteryCharacteristic
             val connection = gatt
-            if (identity == null || characteristic == null || connection == null) {
-                identity?.let { onBattery(it, null) }
-                return@bluetoothCall
-            }
+            if (identity == null || connection == null) return@bluetoothCall
             batteryReadOutstanding = runCatching { connection.readCharacteristic(characteristic) }.getOrDefault(false)
             if (!batteryReadOutstanding) {
-                onBattery(identity, null)
+                onBattery(identity, batteryReadings.completeStandardRead(null))
             }
         }
 
@@ -776,6 +772,7 @@ internal class TourBoxBleController(
             reconnectDevice = connected
             val identity = TourBoxDeviceIdentity.ble(connected.address, connected.name)
             report("${identity.name} 已通过蓝牙连接", identity)
+            batteryReadings.current?.let { onBattery(identity, it) }
             applyHaptics()
             readBattery()
         }
@@ -806,9 +803,14 @@ internal class TourBoxBleController(
                     step !in setOf(Step.SUBSCRIBING, Step.WRITING, Step.WRITE_DELAY, Step.READY, Step.HAPTICS_WRITING) ||
                     uuid != NOTIFY_UUID
                 ) return@post
-                val events = TourBoxProtocol.decodeBleNotification(value)
-                diagnostics = diagnostics.recordNotification(value, events, receivedAtMillis)
+                val battery = TourBoxProtocol.decodeBleBattery(value)
+                val events = if (battery == null) TourBoxProtocol.decodeBleNotification(value) else null
+                diagnostics = diagnostics.recordNotification(value, events, receivedAtMillis, hasBattery = battery != null)
                 reportDiagnostics()
+                if (battery != null) {
+                    val reading = batteryReadings.acceptNotification(battery)
+                    if (acceptsInput && reading != null) connectedIdentity()?.let { onBattery(it, reading) }
+                }
                 if (acceptsInput && !events.isNullOrEmpty()) {
                     onInput(events, receivedAt)
                 }
@@ -945,5 +947,23 @@ internal class TourBoxBleController(
         val NOTIFY_UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
         val COMMAND_UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")
         val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    }
+}
+
+internal class TourBoxBatteryReadings {
+    private var standard: DeviceBattery? = null
+    private var notification: DeviceBattery? = null
+
+    val current: DeviceBattery? get() = standard ?: notification
+
+    fun completeStandardRead(battery: DeviceBattery?): DeviceBattery? {
+        standard = battery
+        return current
+    }
+
+    fun acceptNotification(battery: DeviceBattery): DeviceBattery? {
+        val previous = current
+        notification = battery
+        return current?.takeIf { it != previous }
     }
 }

@@ -27,11 +27,12 @@ data class TourBoxBleDiagnostics(
         value: ByteArray,
         events: List<TourBoxControlEvent>?,
         receivedAtMillis: Long = System.currentTimeMillis(),
+        hasBattery: Boolean = false,
     ): TourBoxBleDiagnostics {
         val bytes = value.take(MAX_RECORDED_BYTES).joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
             .ifEmpty { "空" }
         val truncated = if (value.size > MAX_RECORDED_BYTES) " …（共 ${value.size} 字节）" else ""
-        val decoded = events?.joinToString(", ") { event ->
+        val decoded = if (hasBattery) "设备状态（含电量）" else events?.joinToString(", ") { event ->
             "${event.control.name} ${if (event.pressed) "按下" else "松开"}"
         }?.ifEmpty { "无按下事件" } ?: "含未知输入码，未投递为按键"
         val time = Instant.ofEpochMilli(receivedAtMillis).atZone(ZoneId.systemDefault()).format(TIME_FORMAT)

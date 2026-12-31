@@ -455,11 +455,21 @@ internal fun DeviceBattery?.batteryLabel(estimateJoyConPercent: Boolean = false)
         DeviceBattery.ChargeState.FULL -> " · 已充满"
         null -> ""
     }
-    val reading = battery.joyConLevel?.let { level ->
-        if (estimateJoyConPercent) "约 ${level.estimatedPercent}%" else level.label()
-    } ?: run {
-        val approximation = if (battery.approximate) "约 " else ""
-        "$approximation${battery.percent}%"
+    val reading = when {
+        battery.joyConLevel != null -> if (estimateJoyConPercent) {
+            "约 ${battery.joyConLevel.estimatedPercent}%"
+        } else battery.joyConLevel.label()
+        battery.tourBoxLevel != null -> when (battery.tourBoxLevel) {
+            DeviceBattery.TourBoxLevel.FULL -> "满档"
+            DeviceBattery.TourBoxLevel.HIGH -> "高档"
+            DeviceBattery.TourBoxLevel.MEDIUM -> "中档"
+            DeviceBattery.TourBoxLevel.LOW -> "低档"
+            DeviceBattery.TourBoxLevel.CRITICAL -> "极低"
+        }
+        else -> {
+            val approximation = if (battery.approximate) "约 " else ""
+            "$approximation${battery.percent}%"
+        }
     }
     return "$reading$charge"
 }

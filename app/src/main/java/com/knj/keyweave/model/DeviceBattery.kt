@@ -5,9 +5,10 @@ data class DeviceBattery(
     val chargeState: ChargeState? = null,
     val approximate: Boolean = false,
     val joyConLevel: JoyConLevel? = null,
+    val tourBoxLevel: TourBoxLevel? = null,
 ) {
     init {
-        require((percent == null) != (joyConLevel == null))
+        require(listOfNotNull(percent, joyConLevel, tourBoxLevel).size == 1)
         require(percent == null || percent in 0..100)
     }
 
@@ -15,6 +16,7 @@ data class DeviceBattery(
     enum class JoyConLevel(val estimatedPercent: Int) {
         EMPTY(0), CRITICAL(25), LOW(50), MEDIUM(75), FULL(100),
     }
+    enum class TourBoxLevel { FULL, HIGH, MEDIUM, LOW, CRITICAL }
 }
 
 internal fun joyConBattery(status: Int): DeviceBattery? {

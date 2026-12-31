@@ -1,5 +1,6 @@
 package com.knj.keyweave.tourbox
 
+import com.knj.keyweave.model.DeviceBattery
 import kotlinx.serialization.Serializable
 
 /** [code] is the unsigned press or rotary-step byte used in mapper bindings. */
@@ -93,6 +94,27 @@ internal object TourBoxProtocol {
             (13..18).all { reply[it] == 0.toByte() } && reply[20] == 0.toByte() &&
             (21..23).any { reply[it] != 0.toByte() } &&
             reply[24] == 0.toByte() && reply[25] == 0.toByte()
+
+    fun decodeBleBattery(value: ByteArray): DeviceBattery? {
+        // FFF1 carries the battery byte in the unlock reply. Observed BLE replies include
+        // an 18-byte Lite frame and the 26-byte Elite frame truncated to 20 bytes at the default ATT MTU.
+        val validReply = when (value.size) {
+            18 -> (13..15).all { value[it] == 0.toByte() }
+            20 -> (13..18).all { value[it] == 0.toByte() }
+            USB_UNLOCK_REPLY_SIZE -> isUsbUnlockReply(value)
+            else -> false
+        }
+        if (!validReply || (0..11).all { value[it] == 0.toByte() }) return null
+        val level = when (value[12].toInt() and 0xFF) {
+            0xF0 -> DeviceBattery.TourBoxLevel.FULL
+            0xF1 -> DeviceBattery.TourBoxLevel.HIGH
+            0xF2 -> DeviceBattery.TourBoxLevel.MEDIUM
+            0xF3 -> DeviceBattery.TourBoxLevel.LOW
+            0xF4 -> DeviceBattery.TourBoxLevel.CRITICAL
+            else -> return null
+        }
+        return DeviceBattery(tourBoxLevel = level)
+    }
 
     fun decodeBleNotification(value: ByteArray): List<TourBoxControlEvent>? {
         if (value.isEmpty() || value.any { (it.toInt() and 0x7F) !in controlsByCode }) return null

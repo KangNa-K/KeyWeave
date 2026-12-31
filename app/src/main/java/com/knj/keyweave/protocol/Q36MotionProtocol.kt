@@ -253,6 +253,25 @@ internal suspend fun readQ36Battery(context: Context, device: DeviceIdentity): D
         }
     }
 
+internal object Q36BatteryProtocol {
+    val request = byteArrayOf(0x10, 0x03, 0x32)
+
+    fun parse(frame: ByteArray): DeviceBattery? {
+        if (frame.size != 5 || frame[0] != 0x10.toByte() ||
+            frame[1] != 0x05.toByte() || frame[2] != 0x32.toByte()
+        ) return null
+        val percent = frame[3].toInt() and 0xff
+        if (frame[4] != 0.toByte() || percent !in 0..100) return null
+        return DeviceBattery(percent = percent, approximate = true)
+    }
+}
+
+private val CONTROL_SERVICE = UUID.fromString("95990001-1111-6666-8888-0123456789AB")
+private val CONTROL_CHARACTERISTIC = UUID.fromString("95990002-1111-6666-8888-0123456789AB")
+private val NOTIFY_CHARACTERISTIC = UUID.fromString("95990003-1111-6666-8888-0123456789AB")
+private val CLIENT_CONFIG_DESCRIPTOR = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
+private val BATTERY_LEVEL_CHARACTERISTIC = UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID)
+
 @SuppressLint("MissingPermission")
 private class Q36BatteryClient(
     private val app: Context,
@@ -265,6 +284,8 @@ private class Q36BatteryClient(
         release = ::releaseGatt,
     )
     private var gatt: BluetoothGatt? = null
+    private var vendorNotify: BluetoothGattCharacteristic? = null
+    private var pendingDescriptor: BluetoothGattDescriptor? = null
 
     suspend fun run(): DeviceBattery? = operation.runExclusive {
         operation.post(8_000L) { operation.finish(null) }
@@ -297,14 +318,58 @@ private class Q36BatteryClient(
     override fun onServicesDiscovered(source: BluetoothGatt, status: Int) {
         operation.post {
             if (source !== gatt || operation.finished) return@post
-            val characteristic = if (status == BluetoothGatt.GATT_SUCCESS) {
-                source.services.asSequence().flatMap { it.characteristics.asSequence() }
-                    .firstOrNull { candidate ->
-                        candidate.uuid == UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID) &&
-                            candidate.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
-                    }
-            } else null
-            if (characteristic == null || !source.readCharacteristic(characteristic)) operation.finish(null)
+            if (status != BluetoothGatt.GATT_SUCCESS) return@post operation.finish(null)
+            val characteristic = source.readableQ36BatteryLevel()
+            if (characteristic == null || !source.readCharacteristic(characteristic)) {
+                subscribeToVendorBattery(source)
+            }
+        }
+    }
+
+    private fun subscribeToVendorBattery(source: BluetoothGatt) {
+        val notify = source.getService(CONTROL_SERVICE)?.getCharacteristic(NOTIFY_CHARACTERISTIC)
+        val descriptor = notify?.getDescriptor(CLIENT_CONFIG_DESCRIPTOR)
+        if (notify == null || descriptor == null) return operation.finish(null)
+        val value = when {
+            notify.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 ->
+                BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            notify.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0 ->
+                BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            else -> return operation.finish(null)
+        }
+        if (!source.setCharacteristicNotification(notify, true)) return operation.finish(null)
+        vendorNotify = notify
+        pendingDescriptor = descriptor
+        if (!writeQ36Descriptor(source, descriptor, value)) operation.finish(null)
+    }
+
+    override fun onDescriptorWrite(source: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+        operation.post {
+            if (source !== gatt || descriptor !== pendingDescriptor) return@post
+            pendingDescriptor = null
+            val target = source.getService(CONTROL_SERVICE)?.getCharacteristic(CONTROL_CHARACTERISTIC)
+            if (status != BluetoothGatt.GATT_SUCCESS || target == null) return@post operation.finish(null)
+            val sent = writeQ36Characteristic(
+                source, target, Q36BatteryProtocol.request, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+            )
+            if (!sent) operation.finish(null)
+        }
+    }
+
+    override fun onCharacteristicChanged(source: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        val battery = Q36BatteryProtocol.parse(value) ?: return
+        operation.post {
+            if (source === gatt && characteristic === vendorNotify && pendingDescriptor == null) {
+                operation.finish(battery)
+            }
+        }
+    }
+
+    @Deprecated("Android 12 and earlier")
+    @Suppress("DEPRECATION")
+    override fun onCharacteristicChanged(source: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            onCharacteristicChanged(source, characteristic, characteristic.value?.copyOf() ?: return)
         }
     }
 
@@ -315,10 +380,9 @@ private class Q36BatteryClient(
         status: Int,
     ) {
         operation.post {
-            if (source !== gatt || operation.finished || characteristic.uuid != UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID)) {
-                return@post
-            }
-            operation.finish(if (status == BluetoothGatt.GATT_SUCCESS) BluetoothBatteryLevel.parse(value) else null)
+            if (source !== gatt || characteristic.uuid != BATTERY_LEVEL_CHARACTERISTIC) return@post
+            val battery = if (status == BluetoothGatt.GATT_SUCCESS) BluetoothBatteryLevel.parse(value) else null
+            if (battery != null) operation.finish(battery) else subscribeToVendorBattery(source)
         }
     }
 
@@ -338,11 +402,43 @@ private class Q36BatteryClient(
         val source = gatt
         gatt = null
         if (source != null) {
+            vendorNotify?.let { runCatching { source.setCharacteristicNotification(it, false) } }
             runCatching { source.disconnect() }
             runCatching { source.close() }
         }
         onClosed()
     }
+}
+
+private fun BluetoothGatt.readableQ36BatteryLevel(): BluetoothGattCharacteristic? =
+    services.asSequence().flatMap { it.characteristics.asSequence() }.firstOrNull { characteristic ->
+        characteristic.uuid == BATTERY_LEVEL_CHARACTERISTIC &&
+            characteristic.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
+    }
+
+@SuppressLint("MissingPermission")
+private fun writeQ36Characteristic(
+    source: BluetoothGatt,
+    characteristic: BluetoothGattCharacteristic,
+    value: ByteArray,
+    writeType: Int,
+): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return source.writeCharacteristic(characteristic, value, writeType) == BluetoothStatusCodes.SUCCESS
+    }
+    @Suppress("DEPRECATION")
+    characteristic.writeType = writeType
+    @Suppress("DEPRECATION")
+    return characteristic.setValue(value) && source.writeCharacteristic(characteristic)
+}
+
+@SuppressLint("MissingPermission")
+private fun writeQ36Descriptor(source: BluetoothGatt, descriptor: BluetoothGattDescriptor, value: ByteArray): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        return source.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
+    }
+    @Suppress("DEPRECATION")
+    return descriptor.setValue(value) && source.writeDescriptor(descriptor)
 }
 
 internal class Q36Operation<T>(
@@ -438,12 +534,20 @@ internal typealias Q36MotionOperation = Q36Operation<Q36MotionSettings>
 internal class Q36InputBatteryRead(
     private val polling: Q36InputPolling,
     private val schedule: (Long, () -> Unit) -> Unit,
-    private val request: () -> Boolean,
+    private val requestGattRead: () -> Boolean,
+    private val requestVendorBattery: (onWriteComplete: () -> Unit) -> Boolean,
     private val onStalled: () -> Unit,
 ) : Closeable {
+    private enum class Request { GATT_READ, VENDOR_QUERY }
+
+    private class PendingRead(val request: Request) {
+        var writeComplete = false
+        var reply: DeviceBattery? = null
+    }
+
     private val callbacks = mutableListOf<(DeviceBattery?) -> Unit>()
     private var timeoutSerial = 0
-    private var activeRead: Int? = null
+    private var activeRead: PendingRead? = null
     private var pollingStarted = false
     private var closed = false
 
@@ -456,7 +560,10 @@ internal class Q36InputBatteryRead(
 
         val serial = ++timeoutSerial
         schedule(5_000L) {
-            if (serial == timeoutSerial) finishRequests(null)
+            if (serial == timeoutSerial) {
+                if (activeRead?.writeComplete == true) activeRead = null
+                finishRequests(null)
+            }
         }
         startWhenIdle()
     }
@@ -471,21 +578,51 @@ internal class Q36InputBatteryRead(
         val serial = timeoutSerial
         polling.pauseUntilIdle {
             schedule(0L) {
-                if (serial == timeoutSerial) submit(serial)
+                if (serial == timeoutSerial) submit()
             }
         }
     }
 
-    private fun submit(serial: Int) {
-        if (!request()) return finishRequests(null)
-        activeRead = serial
+    private fun submit() {
+        if (!requestGattRead()) {
+            submitVendorQuery()
+            return
+        }
+        val pending = PendingRead(Request.GATT_READ)
+        activeRead = pending
         schedule(10_000L) {
-            if (activeRead == serial) onStalled()
+            if (activeRead === pending) onStalled()
         }
     }
 
-    fun complete(battery: DeviceBattery?) {
-        if (activeRead == null) return
+    fun completeRead(battery: DeviceBattery?) {
+        if (activeRead?.request != Request.GATT_READ) return
+        if (battery == null && callbacks.isNotEmpty()) submitVendorQuery() else complete(battery)
+    }
+
+    private fun submitVendorQuery() {
+        val pending = PendingRead(Request.VENDOR_QUERY)
+        activeRead = pending
+        if (!requestVendorBattery { onVendorWriteComplete(pending) }) complete(null)
+    }
+
+    fun acceptVendorReply(battery: DeviceBattery) {
+        val pending = activeRead?.takeIf { it.request == Request.VENDOR_QUERY } ?: return
+        if (pending.writeComplete) complete(battery) else pending.reply = battery
+    }
+
+    private fun onVendorWriteComplete(pending: PendingRead) {
+        if (activeRead !== pending) return
+        pending.writeComplete = true
+        if (pending.reply != null || callbacks.isEmpty()) {
+            complete(pending.reply)
+        } else {
+            // The response arrives by notification. Polling can resume once the write is paced.
+            polling.resume()
+        }
+    }
+
+    private fun complete(battery: DeviceBattery?) {
         activeRead = null
         finishRequests(battery)
     }
@@ -553,12 +690,8 @@ private class Q36MotionClient(
         Q36InputBatteryRead(
             polling = polling,
             schedule = { delay, action -> operation.post(delay, action) },
-            request = {
-                val source = gatt
-                val characteristic = batteryCharacteristic
-                source != null && characteristic != null &&
-                    runCatching { source.readCharacteristic(characteristic) }.getOrDefault(false)
-            },
+            requestGattRead = ::requestStandardBattery,
+            requestVendorBattery = ::requestVendorBattery,
             onStalled = { fail(IllegalStateException("Q36 电量读取未完成，实时输入连接已关闭")) },
         )
     }
@@ -653,11 +786,7 @@ private class Q36MotionClient(
                 ?: return@post fail(IllegalStateException("未找到 Q36 厂商控制服务"))
             control = controlService.getCharacteristic(CONTROL_CHARACTERISTIC)
                 ?: return@post fail(IllegalStateException("未找到 Q36 厂商写入特征"))
-            batteryCharacteristic = source.services.asSequence().flatMap { it.characteristics.asSequence() }
-                .firstOrNull { characteristic ->
-                    characteristic.uuid == UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID) &&
-                        characteristic.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
-                }
+            batteryCharacteristic = source.readableQ36BatteryLevel()
             val genericService = source.getService(GENERIC_SERVICE)
             handshakeTarget = genericService?.getCharacteristic(HANDSHAKE_CHARACTERISTIC)
             notifications = listOfNotNull(
@@ -728,7 +857,7 @@ private class Q36MotionClient(
         operation.post {
             if (source !== gatt || finished) return@post
             if (characteristic === batteryCharacteristic && batteryRead != null) {
-                batteryRead.complete(if (status == BluetoothGatt.GATT_SUCCESS) BluetoothBatteryLevel.parse(value) else null)
+                batteryRead.completeRead(if (status == BluetoothGatt.GATT_SUCCESS) BluetoothBatteryLevel.parse(value) else null)
                 return@post
             }
             if (source !== gatt || phase != Phase.READING_INFORMATION ||
@@ -748,6 +877,18 @@ private class Q36MotionClient(
 
     fun readBattery(onRead: (DeviceBattery?) -> Unit) = batteryRead?.read(onRead) ?: onRead(null)
 
+    private fun requestStandardBattery(): Boolean {
+        val source = gatt ?: return false
+        val characteristic = batteryCharacteristic ?: return false
+        return runCatching { source.readCharacteristic(characteristic) }.getOrDefault(false)
+    }
+
+    private fun requestVendorBattery(onWriteComplete: () -> Unit): Boolean {
+        val source = gatt ?: return false
+        val target = control ?: return false
+        return write(source, target, Q36BatteryProtocol.request, onWriteComplete)
+    }
+
     private fun onInputPollingStarted() {
         batteryRead?.onPollingStarted()
     }
@@ -761,8 +902,12 @@ private class Q36MotionClient(
         val descriptor = characteristic.getDescriptor(CLIENT_CONFIG_DESCRIPTOR)
             ?: return fail(IllegalStateException("Q36 通知特征缺少 CCCD"))
         pendingDescriptor = descriptor
-        descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-        if (!writeDescriptor(source, descriptor)) {
+        val value = if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        }
+        if (!writeQ36Descriptor(source, descriptor, value)) {
             pendingDescriptor = null
             fail(IllegalStateException("无法写入 Q36 通知订阅"))
         }
@@ -847,7 +992,11 @@ private class Q36MotionClient(
             if (inputPolling != null && characteristic.uuid != NOTIFY_CHARACTERISTIC) return@post
             when (phase) {
                 Phase.CONFIGURING -> configuration.accept(frame)
-                Phase.STREAMING -> inputPolling?.accept(frame)
+                Phase.STREAMING -> {
+                    val battery = Q36BatteryProtocol.parse(frame)
+                    if (battery != null) batteryRead?.acceptVendorReply(battery)
+                    else inputPolling?.accept(frame)
+                }
                 else -> Unit
             }
         }
@@ -882,15 +1031,7 @@ private class Q36MotionClient(
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
         writeType: Int,
-    ): Boolean {
-        characteristic.writeType = writeType
-        return if (Build.VERSION.SDK_INT >= 33) {
-            source.writeCharacteristic(characteristic, value, characteristic.writeType) == BluetoothStatusCodes.SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            characteristic.setValue(value) && source.writeCharacteristic(characteristic)
-        }
-    }
+    ): Boolean = writeQ36Characteristic(source, characteristic, value, writeType)
 
     override fun onCharacteristicWrite(
         source: BluetoothGatt,
@@ -917,14 +1058,6 @@ private class Q36MotionClient(
         pendingWrite = null
         pending.afterWrite()
     }
-
-    private fun writeDescriptor(source: BluetoothGatt, descriptor: BluetoothGattDescriptor): Boolean =
-        if (Build.VERSION.SDK_INT >= 33) {
-            source.writeDescriptor(descriptor, descriptor.value) == BluetoothStatusCodes.SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            source.writeDescriptor(descriptor)
-        }
 
     private fun finish(value: Q36MotionSettings) {
         operation.finish(value)
@@ -996,12 +1129,8 @@ private class Q36MotionClient(
         val DEVICE_INFORMATION_SERVICE = UUID.fromString("0000180A-0000-1000-8000-00805F9B34FB")
         val MANUFACTURER_CHARACTERISTIC = UUID.fromString("00002A29-0000-1000-8000-00805F9B34FB")
         val FIRMWARE_CHARACTERISTIC = UUID.fromString("00002A26-0000-1000-8000-00805F9B34FB")
-        val CONTROL_SERVICE = UUID.fromString("95990001-1111-6666-8888-0123456789AB")
-        val CONTROL_CHARACTERISTIC = UUID.fromString("95990002-1111-6666-8888-0123456789AB")
-        val NOTIFY_CHARACTERISTIC = UUID.fromString("95990003-1111-6666-8888-0123456789AB")
         val GENERIC_SERVICE = UUID.fromString("0000FFFF-0000-1000-8000-00805F9B34FB")
         val GENERIC_NOTIFY_CHARACTERISTIC = UUID.fromString("0000FF11-0000-1000-8000-00805F9B34FB")
         val HANDSHAKE_CHARACTERISTIC = UUID.fromString("0000FF22-0000-1000-8000-00805F9B34FB")
-        val CLIENT_CONFIG_DESCRIPTOR = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
     }
 }
