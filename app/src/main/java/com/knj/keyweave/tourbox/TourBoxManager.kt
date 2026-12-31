@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.Transport
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,7 @@ class TourBoxManager(
     private var activeTransport: Transport? = null
     private var deliveringCallbacks = false
     private var closed = false
+    private var batteryListener: ((String, DeviceBattery?) -> Unit)? = null
 
     private val usb = TourBoxUsbController(
         context,
@@ -60,6 +62,7 @@ class TourBoxManager(
         haptics = haptics,
         onStatus = { publish(Transport.TOURBOX_BLE, it) },
         onInput = { events, time -> receive(Transport.TOURBOX_BLE, events, time) },
+        onBattery = { device, battery -> batteryListener?.invoke(device.id, battery) },
     )
 
     fun connectUsb() = command {
@@ -89,6 +92,12 @@ class TourBoxManager(
     fun disconnect() = command { stopCurrent() }
 
     fun onHapticsChanged() = command { ble.applyHaptics() }
+
+    fun setBatteryListener(listener: (String, DeviceBattery?) -> Unit) {
+        batteryListener = listener
+    }
+
+    fun refreshBattery() = command { ble.readBattery() }
 
     fun startLearning(deviceId: String?) = command {
         val device = mutableStatus.value.device ?: return@command

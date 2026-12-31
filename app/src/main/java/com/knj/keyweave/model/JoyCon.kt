@@ -3,6 +3,9 @@ package com.knj.keyweave.model
 private val joyConName = Regex("""(?i)(?<![a-z0-9])joy[\s_-]*con(?:[\s_-]*(2))?(?=\b|_|(?:l|r|lr|rl|left|right|pair)\b)""")
 private val joyConSide = Regex("""(?i)\b(left|right|l|r)\b""")
 
+internal val DeviceIdentity.isFirstGenerationJoyCon: Boolean
+    get() = transport == Transport.HID && vendorId == 0x057e && productId in 0x2006..0x2007
+
 internal val DeviceIdentity.supportsJoyConSleep: Boolean
     get() = transport == Transport.HID && (
         vendorId == 0x057e && productId in 0x2006..0x2007 ||

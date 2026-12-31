@@ -27,10 +27,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.knj.keyweave.model.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -385,6 +390,9 @@ internal fun HidDialog(
                         if (!connected) Text("设备已断开，重新连接后可继续录入。", color = MaterialTheme.colorScheme.error)
                         when (page) {
                             HidPage.DIAGNOSTICS -> {
+                                if (connected && device.isFirstGenerationJoyCon) {
+                                    JoyConBatteryDiagnostics(host, device, state.keyboardReady)
+                                }
                                 HidColumns(wide, first = {
                                     SectionTitle("实时输入")
                                     LiveSignal(device, draft, live)
@@ -582,6 +590,56 @@ internal fun HidDialog(
     }
 }
 
+@Composable
+private fun JoyConBatteryDiagnostics(host: UiHost, device: DeviceIdentity, bridgeReady: Boolean) {
+    SectionTitle("电池诊断")
+    if (!bridgeReady) {
+        SupportingText("连接 Shizuku 后可读取手柄电压和档位")
+        return
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var sample by remember(host, device) { mutableStateOf<JoyConBatterySample?>(null) }
+    var reading by remember(host, device) { mutableStateOf(true) }
+    var refresh by remember(host, device) { mutableIntStateOf(0) }
+    var continuousSampling by remember(host, device) { mutableStateOf(false) }
+    LaunchedEffect(host, device, lifecycle, refresh) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            reading = true
+            try {
+                sample = host.readJoyConBatterySample(device)
+            } finally {
+                reading = false
+            }
+        }
+    }
+    LaunchedEffect(host, device, lifecycle, continuousSampling) {
+        if (!continuousSampling) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(60_000L)
+                if (!reading) refresh++
+            }
+        }
+    }
+    val battery = sample
+    if (battery != null) {
+        val level = battery.level?.let { "${it.label()}（${it.ordinal}/4）" } ?: "未知"
+        val voltage = battery.voltageMillivolts?.let { "约 $it mV" } ?: "暂不可读"
+        val charging = if (battery.charging) "充电中" else "未充电"
+        SupportingText("原始档位 · $level · $charging")
+        SupportingText("电池电压 · $voltage")
+    } else {
+        SupportingText(if (reading) "正在读取电池数据…" else "暂未读取到电池数据")
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { refresh++ }, enabled = !reading) { Text("刷新电池数据") }
+        FilterChip(
+            selected = continuousSampling,
+            onClick = { continuousSampling = !continuousSampling },
+            label = { Text("连续采样（每分钟）") },
+        )
+    }
+}
 
 private fun UiHidSignal.slot(device: DeviceIdentity, settings: HidSettings): Int? {
     key.keyCode.hidSlot()?.let { return it }

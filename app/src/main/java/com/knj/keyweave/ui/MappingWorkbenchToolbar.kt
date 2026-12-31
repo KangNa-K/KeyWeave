@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.constrainWidth
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.ScopedPlans
 import androidx.compose.material.icons.outlined.Check
 import kotlin.math.roundToInt
@@ -85,8 +88,10 @@ internal data class WorkbenchChoice(
     val label: String,
     val removal: ChoiceRemoval? = null,
     val detail: (() -> String)? = null,
+    val battery: DeviceBattery? = null,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MappingWorkbenchToolbar(
     state: UiState,
@@ -182,6 +187,20 @@ internal fun MappingWorkbenchToolbar(
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, content = scopeAndPlan)
         }
+        if (selectedDevice == null) {
+            val batteryDevices = devices.filter { it.battery != null }
+            if (batteryDevices.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    batteryDevices.forEach { device ->
+                        SupportingText("${device.label} · 电量 ${device.battery.batteryLabel()}")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -215,6 +234,7 @@ internal fun WorkbenchPicker(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val selectedChoice = choices.firstOrNull { it.id == selected }
     Box(modifier) {
         Surface(onClick = { expanded = true }, enabled = enabled, color = Color.Transparent,
             shape = MaterialTheme.shapes.small, contentColor = colors.onSurface,
@@ -233,11 +253,16 @@ internal fun WorkbenchPicker(
                 } else if (!narrow && icon != null) {
                     Icon(icon, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
                 }
-                Text(choices.firstOrNull { it.id == selected }?.label ?: label,
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = if (narrow) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
-                    fontWeight = if (icon == null) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(selectedChoice?.label ?: label,
+                        style = if (narrow) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                        fontWeight = if (icon == null) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    selectedChoice?.battery?.let { battery ->
+                        Text("电量 ${battery.batteryLabel()}", color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Icon(Icons.Outlined.ExpandMore, null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
             }
         }
@@ -264,6 +289,7 @@ internal fun WorkbenchPicker(
                         Column {
                             Text(choice.label)
                             choice.detail?.let { detail -> SupportingText(remember(choice) { detail() }) }
+                            choice.battery?.let { SupportingText("电量 ${it.batteryLabel()}") }
                         }
                     }, onClick = pick, trailingIcon = {
                         if (selected == choice.id && selectedDescription != null) {

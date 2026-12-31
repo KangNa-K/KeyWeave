@@ -68,6 +68,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -97,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.CustomDeviceTemplate
 import com.knj.keyweave.model.CustomDeviceMotion
 import com.knj.keyweave.model.InputControl
@@ -295,9 +297,9 @@ internal fun DevicesPage(
             }
         }
         val deviceGroups: @Composable () -> Unit = {
-            DeviceGroup("已连接", connected, inspectionDevice?.id, ready, selectDevice)
-            DeviceGroup("待确认", pending, inspectionDevice?.id, ready, selectDevice)
-            DeviceGroup("历史设备", history, inspectionDevice?.id, ready, selectDevice)
+            DeviceGroup("已连接", connected, inspectionDevice?.id, ready, state.deviceBatteries, true, selectDevice)
+            DeviceGroup("待确认", pending, inspectionDevice?.id, ready, state.deviceBatteries, false, selectDevice)
+            DeviceGroup("历史设备", history, inspectionDevice?.id, ready, state.deviceBatteries, false, selectDevice)
         }
         val details: @Composable () -> Unit = {
             if (inspectionDevice != null) {
@@ -330,6 +332,14 @@ internal fun DevicesPage(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(inspectionDevice.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         StatusLabel(status)
+                    }
+                    if (isConnected && !needsConfirmation) {
+                        Text(
+                            "设备电量 · ${state.deviceBatteries[inspectionDevice.id].batteryLabel()}",
+                            Modifier.testTag("deviceBattery/${inspectionDevice.id}"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     when {
                         needsConfirmation -> {
@@ -397,6 +407,8 @@ private fun DeviceGroup(
     devices: List<DeviceIdentity>,
     selectedId: String?,
     ready: Boolean,
+    batteries: Map<String, DeviceBattery?>,
+    showBattery: Boolean,
     onSelect: (String) -> Unit,
 ) {
     if (devices.isEmpty()) return
@@ -420,12 +432,39 @@ private fun DeviceGroup(
                     Column(Modifier.weight(1f)) {
                         Text(device.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(device.transport.label(), style = MaterialTheme.typography.bodySmall)
+                        if (showBattery) {
+                            Text("电量 ${batteries[device.id].batteryLabel()}", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     if (selected) Icon(Icons.Outlined.CheckCircle, null, Modifier.size(20.dp))
                 }
             }
         }
     }
+}
+
+internal fun DeviceBattery?.batteryLabel(): String {
+    val battery = this ?: return "暂不可读"
+    val charge = when (battery.chargeState) {
+        DeviceBattery.ChargeState.CHARGING -> " · 充电中"
+        DeviceBattery.ChargeState.DISCHARGING -> " · 放电中"
+        DeviceBattery.ChargeState.NOT_CHARGING -> " · 未充电"
+        DeviceBattery.ChargeState.FULL -> " · 已充满"
+        null -> ""
+    }
+    val reading = battery.joyConLevel?.let { "约 ${it.estimatedPercent}%" } ?: run {
+        val approximation = if (battery.approximate) "约 " else ""
+        "$approximation${battery.percent}%"
+    }
+    return "$reading$charge"
+}
+
+internal fun DeviceBattery.JoyConLevel.label(): String = when (this) {
+    DeviceBattery.JoyConLevel.EMPTY -> "空电"
+    DeviceBattery.JoyConLevel.CRITICAL -> "极低"
+    DeviceBattery.JoyConLevel.LOW -> "低档"
+    DeviceBattery.JoyConLevel.MEDIUM -> "中档"
+    DeviceBattery.JoyConLevel.FULL -> "满档"
 }
 
 @Composable

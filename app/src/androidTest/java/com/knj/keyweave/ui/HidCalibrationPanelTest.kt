@@ -49,6 +49,31 @@ class HidCalibrationPanelTest {
         compose.onNodeWithText(text).performScrollTo().performClick()
     }
 
+    @Test fun joyConDiagnosticsShowsVoltageAndCanRefreshWithOnlyAnOriginalLevel() {
+        val right = DeviceIdentity("joycon-right", "Joy-Con (R)", Transport.HID, 0x057e, 0x2007)
+        val backend = object : CalibrationHost(right) {
+            private var reads = 0
+            override suspend fun readJoyConBatterySample(device: DeviceIdentity): JoyConBatterySample {
+                assertEquals(right, device)
+                return if (++reads == 1) JoyConBatterySample(0x76, 3763) else JoyConBatterySample(0x86, null)
+            }
+        }
+        backend.state.value = backend.state.value.copy(
+            keyboardReady = true, deviceBatteries = mapOf(right.id to joyConBattery(0x76)),
+        )
+        compose.setContent { DeviceScreen(backend) }
+        compose.onNodeWithText("设备电量 · 约 75% · 充电中").performScrollTo().assertIsDisplayed()
+        tap("诊断与校准")
+        compose.onNodeWithText("原始档位 · 中档（3/4） · 充电中").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("电池电压 · 约 3763 mV").performScrollTo().assertIsDisplayed()
+        val continuousSampling = compose.onNodeWithText("连续采样（每分钟）").performScrollTo()
+        continuousSampling.assertIsNotSelected().performClick().assertIsSelected()
+        continuousSampling.performClick().assertIsNotSelected()
+        tap("刷新电池数据")
+        compose.onNodeWithText("原始档位 · 满档（4/4） · 未充电").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("电池电压 · 暂不可读").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun q36TakeoverDefaultsOnAndCanBeDisabledOrReenabled() {
         val q36 = DeviceIdentity("q36-k", "Q36 Pro for KM Keyboard", Transport.HID)
         val q36Host = CalibrationHost(q36)

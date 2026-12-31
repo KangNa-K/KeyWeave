@@ -1,12 +1,19 @@
 package com.knj.keyweave.protocol
 
+import com.knj.keyweave.model.DeviceBattery
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 internal interface Q36InputConnection : Closeable {
     fun close(onClosed: () -> Unit)
+    fun readBattery(onRead: (DeviceBattery?) -> Unit) = onRead(null)
 }
+
+internal data class Q36BatteryReadResult(val handled: Boolean, val battery: DeviceBattery?)
 
 internal class Q36InputSubscriptions(
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -15,46 +22,37 @@ internal class Q36InputSubscriptions(
     constructor(dispatch: (() -> Unit) -> Unit) : this({ System.nanoTime() / 1_000_000 }, dispatch)
 
     private val streams = mutableMapOf<String, Stream>()
+    private val suspensions = mutableMapOf<String, Int>()
 
     fun observe(
         descriptor: String,
         open: ((ByteArray) -> Unit, (String) -> Unit) -> Closeable,
         onFrame: (ByteArray) -> Unit,
         onFailure: (String) -> Unit,
+        onSuspended: () -> Unit = {},
     ): Closeable {
-        val subscriber = Subscriber(onFrame, onFailure)
+        val subscriber = Subscriber(onFrame, onFailure, onSuspended)
         fun subscribe() {
             if (subscriber.closed.get()) return
             val existing = streams[descriptor]
             if (existing?.closed == true) {
-                existing.afterClose.add(::subscribe)
+                existing.afterClose[subscriber] = ::subscribe
                 return
             }
-            val stream = existing ?: Stream(descriptor).also { streams[descriptor] = it }
+            val stream = existing ?: Stream(descriptor, open).also {
+                it.paused = suspensions.containsKey(descriptor)
+                streams[descriptor] = it
+            }
             stream.subscribers.add(subscriber)
             subscriber.stream = stream
             if (existing != null) {
-                val frame = stream.latestFrame
+                val frame = stream.latestFrame.takeUnless { stream.paused }
                 if (frame != null && nowMillis() - stream.latestFrameAtMillis in 0L..100L) {
                     deliver(subscriber, frame)
                 }
                 return
             }
-            try {
-                val reader = open({ frame ->
-                    val receivedAtMillis = nowMillis()
-                    val copy = frame.copyOf()
-                    dispatch { deliver(stream, copy, receivedAtMillis) }
-                }, { message -> dispatch { finish(stream, message) } })
-                stream.reader = reader
-                if (stream.closed) closeReader(stream)
-            } catch (_: CancellationException) {
-                finish(stream, null)
-                released(stream)
-            } catch (error: Exception) {
-                finish(stream, error.message ?: "Q36 实时输入订阅失败")
-                released(stream)
-            }
+            openReader(stream)
         }
         dispatch(::subscribe)
         return Closeable {
@@ -62,8 +60,82 @@ internal class Q36InputSubscriptions(
         }
     }
 
+    suspend fun <T> withSuspended(descriptor: String, action: suspend () -> T): T {
+        var reserved = false
+        try {
+            val readerClosed = suspendCancellableCoroutine<CompletableDeferred<Unit>?> { continuation ->
+                dispatch {
+                    if (!continuation.isActive) return@dispatch
+                    suspensions[descriptor] = (suspensions[descriptor] ?: 0) + 1
+                    reserved = true
+                    val stream = streams[descriptor]
+                    val readerClosed = stream?.readerClosed
+                    if (stream != null && !stream.closed && !stream.paused) {
+                        stream.paused = true
+                        stream.subscribers.toList().forEach { subscriber ->
+                            runCatching(subscriber.onSuspended)
+                        }
+                        closeReader(stream)
+                    }
+                    continuation.resume(readerClosed)
+                }
+            }
+            readerClosed?.await()
+            return action()
+        } finally {
+            dispatch { if (reserved) releaseSuspension(descriptor) }
+        }
+    }
+
+    // Called on the same dispatcher as observe and withSuspended.
+    fun hasInputReservation(descriptor: String): Boolean {
+        val stream = streams[descriptor] ?: return false
+        return stream.subscribers.any { !it.closed.get() } || stream.afterClose.keys.any { !it.closed.get() }
+    }
+
+    suspend fun readBattery(descriptor: String): Q36BatteryReadResult = suspendCancellableCoroutine { continuation ->
+        dispatch {
+            if (!continuation.isActive) return@dispatch
+            val connection = streams[descriptor]?.reader as? Q36InputConnection
+            if (connection == null) {
+                continuation.resume(Q36BatteryReadResult(handled = false, battery = null))
+                return@dispatch
+            }
+            connection.readBattery { battery ->
+                dispatch {
+                    if (continuation.isActive) {
+                        continuation.resume(Q36BatteryReadResult(handled = true, battery = battery))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openReader(stream: Stream) {
+        if (stream.closed || stream.paused || stream.readerClosed != null) return
+        val readerClosed = CompletableDeferred<Unit>()
+        stream.readerClosed = readerClosed
+        val reader = try {
+            stream.open({ frame ->
+                val receivedAtMillis = nowMillis()
+                val copy = frame.copyOf()
+                dispatch { deliver(stream, copy, receivedAtMillis) }
+            }, { message -> dispatch { finish(stream, message) } })
+        } catch (_: CancellationException) {
+            finish(stream, null)
+            readerReleased(stream, readerClosed)
+            return
+        } catch (error: Exception) {
+            finish(stream, error.message ?: "Q36 实时输入订阅失败")
+            readerReleased(stream, readerClosed)
+            return
+        }
+        stream.reader = reader
+        if (stream.closed || stream.paused) closeReader(stream)
+    }
+
     private fun deliver(stream: Stream, frame: ByteArray, receivedAtMillis: Long) {
-        if (stream.closed) return
+        if (stream.closed || stream.paused) return
         val stick = Q36VendorInputCodec.decodeStick(frame)
         if (stick == null && Q36VendorInputCodec.decodeKeys(frame) == null) return
         if (stick != null) {
@@ -117,37 +189,79 @@ internal class Q36InputSubscriptions(
     }
 
     private fun closeReader(stream: Stream) {
-        val reader = stream.reader
-            ?: return // A synchronous startup failure is closed once open() returns its reader.
+        val readerClosed = stream.readerClosed
+        if (readerClosed == null) {
+            if (stream.closed) released(stream)
+            return
+        }
+        // A reader being opened or closed still owns the same completion signal.
+        val reader = stream.reader ?: return
         stream.reader = null
-        if (reader is Q36InputConnection) {
-            runCatching { reader.close { dispatch { released(stream) } } }
-                .onFailure { released(stream) }
-        } else {
-            runCatching { reader.close() }
-            released(stream)
+        val onClosed = { dispatch { readerReleased(stream, readerClosed) } }
+        runCatching {
+            if (reader is Q36InputConnection) reader.close(onClosed) else {
+                reader.close()
+                onClosed()
+            }
+        }.onFailure { onClosed() }
+    }
+
+    private fun readerReleased(stream: Stream, readerClosed: CompletableDeferred<Unit>) {
+        if (stream.readerClosed !== readerClosed) return
+        stream.readerClosed = null
+        try {
+            if (stream.closed) released(stream) else resumeIfUnreserved(stream)
+        } finally {
+            readerClosed.complete(Unit)
         }
     }
 
     private fun released(stream: Stream) {
         if (!streams.remove(stream.descriptor, stream)) return
-        val waiting = stream.afterClose.toList()
+        val waiting = stream.afterClose.values.toList()
         stream.afterClose.clear()
         waiting.forEach { it() }
     }
 
-    private class Subscriber(val onFrame: (ByteArray) -> Unit, val onFailure: (String) -> Unit) {
+    private fun releaseSuspension(descriptor: String) {
+        val count = suspensions[descriptor] ?: return
+        if (count > 1) {
+            suspensions[descriptor] = count - 1
+            return
+        }
+        suspensions.remove(descriptor)
+        streams[descriptor]?.let(::resumeIfUnreserved)
+    }
+
+    private fun resumeIfUnreserved(stream: Stream) {
+        if (suspensions.containsKey(stream.descriptor)) return
+        if (!stream.closed && stream.paused && stream.readerClosed == null && stream.subscribers.isNotEmpty()) {
+            stream.paused = false
+            openReader(stream)
+        }
+    }
+
+    private class Subscriber(
+        val onFrame: (ByteArray) -> Unit,
+        val onFailure: (String) -> Unit,
+        val onSuspended: () -> Unit,
+    ) {
         val closed = AtomicBoolean()
         var stream: Stream? = null
     }
 
-    private class Stream(val descriptor: String) {
+    private class Stream(
+        val descriptor: String,
+        val open: ((ByteArray) -> Unit, (String) -> Unit) -> Closeable,
+    ) {
         val subscribers = linkedSetOf<Subscriber>()
-        val afterClose = mutableListOf<() -> Unit>()
+        val afterClose = linkedMapOf<Subscriber, () -> Unit>()
         var reader: Closeable? = null
+        var readerClosed: CompletableDeferred<Unit>? = null
         var latestFrame: ByteArray? = null
         var latestFrameAtMillis = 0L
         var closed = false
+        var paused = false
     }
 }
 
@@ -199,13 +313,16 @@ internal class Q36InputPolling(
     private val request: (ByteArray, () -> Unit) -> Boolean,
     private val onFrame: (ByteArray) -> Unit,
     private val onFailure: (String) -> Unit,
+    private val onStarted: () -> Unit = {},
 ) : Closeable {
     private var started = false
     private var initializing = false
     private var closed = false
+    private var paused = false
     private var writing = false
     private var due = false
     private var serial = 0
+    private val pauseWaiters = mutableListOf<() -> Unit>()
     var receivedFrame = false
         private set
 
@@ -232,12 +349,33 @@ internal class Q36InputPolling(
     fun start() {
         if (started || closed || initializing) return
         started = true
+        onStarted()
         due = true
         poll()
     }
 
+    fun pauseUntilIdle(onIdle: () -> Unit) {
+        if (closed) {
+            onIdle()
+            return
+        }
+        paused = true
+        due = false
+        if (writing) pauseWaiters += onIdle else onIdle()
+    }
+
+    fun resume() {
+        if (closed || !paused) return
+        paused = false
+        pauseWaiters.clear()
+        if (started) {
+            due = true
+            poll()
+        }
+    }
+
     private fun poll() {
-        if (closed || writing || !due) return
+        if (closed || paused || writing || !due) return
         due = false
         val current = serial + 1
         schedule(500L) {
@@ -259,7 +397,11 @@ internal class Q36InputPolling(
         if (!request(frame) {
             if (!closed && writing && serial == current) {
                 writing = false
-                afterWrite()
+                if (paused) {
+                    val waiters = pauseWaiters.toList()
+                    pauseWaiters.clear()
+                    waiters.forEach { it() }
+                } else afterWrite()
             }
         }) fail("无法发送 Q36 实时输入请求")
     }
@@ -285,6 +427,8 @@ internal class Q36InputPolling(
 
     override fun close() {
         closed = true
+        pauseWaiters.clear()
+        paused = false
         initializing = false
         writing = false
         due = false

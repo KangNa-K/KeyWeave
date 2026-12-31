@@ -28,7 +28,14 @@ class WorkspaceInteractionTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val tourBox = DeviceIdentity("workspace-tourbox", "TourBox Elite", Transport.TOURBOX_USB)
     private val micro = DeviceIdentity("workspace-micro", "8BitDo Micro", Transport.HID)
-    private val backend = CalibrationHost(tourBox)
+    private val backend = object : CalibrationHost(tourBox) {
+        var batteryRefreshes = 0
+            private set
+
+        override fun refreshDeviceBatteries() {
+            batteryRefreshes++
+        }
+    }
     private val scope = MainScope()
     private var focused by mutableStateOf(true)
     private var previousDevice: String? = null
@@ -136,6 +143,52 @@ class WorkspaceInteractionTest {
         compose.onNodeWithText("方案管理与分享").performClick()
         compose.onNodeWithText("整个配置组").assertIsSelected()
         compose.onNodeWithText("从文件导入").assertIsEnabled()
+    }
+
+    @Test fun workbenchShowsLiveBatteryForSelectedAndConnectedDevices() {
+        launch()
+        compose.runOnIdle {
+            org.junit.Assert.assertTrue(backend.batteryRefreshes > 0)
+            backend.state.value = backend.state.value.copy(deviceBatteries = mapOf(
+                tourBox.id to DeviceBattery(64, DeviceBattery.ChargeState.CHARGING),
+                micro.id to DeviceBattery(50, approximate = true),
+            ))
+        }
+        compose.onNodeWithText("电量 64% · 充电中", useUnmergedTree = true).assertIsDisplayed()
+
+        compose.onNode(hasStateDescription("设备已连接") and hasClickAction()).performClick()
+        compose.onNode(hasText("电量 约 50%") and hasAnyAncestor(isPopup())).assertIsDisplayed()
+        compose.onNodeWithText("所有设备").performClick()
+        compose.onNodeWithText("${micro.name} · 电量 约 50%").assertIsDisplayed()
+
+        compose.onNodeWithText("所有设备").performClick()
+        compose.onNode(hasText(micro.name) and hasAnyAncestor(isPopup())).performClick()
+        compose.onNodeWithText("电量 约 50%", useUnmergedTree = true).assertIsDisplayed()
+        compose.runOnIdle {
+            val current = backend.state.value
+            backend.state.value = current.copy(devices = current.devices.map {
+                if (it.identity.id == micro.id) it.copy(needsConfirmation = true) else it
+            })
+        }
+        compose.onNodeWithText("电量 约 50%", useUnmergedTree = true).assertDoesNotExist()
+
+        val refreshesBeforeConfirmation = compose.runOnIdle {
+            val current = backend.state.value
+            backend.state.value = current.copy(devices = current.devices.map {
+                if (it.identity.id == micro.id) it.copy(needsConfirmation = false, runtimeId = 123) else it
+            }, deviceBatteries = current.deviceBatteries + (micro.id to DeviceBattery(76)))
+            backend.batteryRefreshes
+        }
+        compose.waitUntil { backend.batteryRefreshes > refreshesBeforeConfirmation }
+        compose.onNodeWithText("电量 76%", useUnmergedTree = true).assertIsDisplayed()
+
+        compose.runOnIdle {
+            val current = backend.state.value
+            backend.state.value = current.copy(devices = current.devices.map {
+                if (it.identity.id == micro.id) it.copy(connected = false) else it
+            })
+        }
+        compose.onNodeWithText("电量 76%", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun backClosesDrawerBeforeLeavingMenuManager() {

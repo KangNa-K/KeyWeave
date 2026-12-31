@@ -16,6 +16,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.BluetoothBatteryLevel
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.Q36MotionSettings
 import com.knj.keyweave.model.Transport
 import com.knj.keyweave.model.isQ36ProKMode
@@ -24,9 +26,13 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.util.Locale
 import java.util.UUID
@@ -37,6 +43,14 @@ import kotlin.coroutines.resumeWithException
 internal object Q36MotionProtocolCodec {
     val request = byteArrayOf(0x02, 0x03, 0x49)
     val handshake = byteArrayOf(0xBA.toByte(), 0x12)
+
+    fun inputFlags(flags: Int): Int = (flags and 0xF4) or 0x02
+
+    fun requireCompatibleInputFlags(flags: Int, inputReserved: Boolean) {
+        check(!inputReserved || inputFlags(flags) == flags) {
+            "此固件参数与 Q36 实时输入冲突。请关闭并保存「接管 Q36 按键」，结束体感检测后重试。"
+        }
+    }
 
     fun responsePayload(frame: ByteArray, requireCompleteFrame: Boolean = false): ByteArray? {
         if (frame.size < 8 || frame[2].toInt() and 0xff != 0x49) return null
@@ -68,6 +82,7 @@ internal class Q36MotionConfiguration(
     private val read: (() -> Unit) -> Unit,
     private val write: (ByteArray, () -> Unit) -> Unit,
     private val onVerified: (Q36MotionSettings) -> Unit,
+    private val validateWrite: () -> Unit = {},
 ) {
     private var expectedPayload = writePayload
     private var largeFormat = isolateRightStick
@@ -97,6 +112,7 @@ internal class Q36MotionConfiguration(
     }
 
     private fun requestWrite(payload: ByteArray) {
+        validateWrite()
         write(Q36MotionProtocolCodec.encodeSensorWrite(payload, largeFormat), ::requestRead)
     }
 
@@ -115,7 +131,7 @@ internal class Q36MotionConfiguration(
             return
         }
         if (expected == null && isolateRightStick) {
-            val isolated = settings.withFlags((settings.flags and 0xF4) or 0x02).payload()
+            val isolated = settings.withFlags(Q36MotionProtocolCodec.inputFlags(settings.flags)).payload()
             if (!payload.contentEquals(isolated)) {
                 expectedPayload = isolated
                 requestWrite(isolated)
@@ -146,22 +162,33 @@ internal suspend fun readQ36Motion(
     context: Context,
     device: DeviceIdentity,
     progress: (String) -> Unit = {},
-): Q36MotionSettings = Q36MotionClient(context.applicationContext, device, null, progress).run()
+): Q36MotionSettings = Q36InputObservers.withExclusive(device.id) {
+    Q36MotionClient(context.applicationContext, device, null, progress).run()
+}
 
 internal suspend fun writeQ36Motion(
     context: Context,
     device: DeviceIdentity,
     settings: Q36MotionSettings,
     progress: (String) -> Unit = {},
-): Q36MotionSettings = Q36MotionClient(
-    context.applicationContext, device, settings.payload(), progress,
-).run()
+): Q36MotionSettings {
+    val payload = settings.payload()
+    val validateWrite = {
+        Q36MotionProtocolCodec.requireCompatibleInputFlags(
+            settings.flags, Q36InputObservers.subscriptions.hasInputReservation(device.id),
+        )
+    }
+    return Q36InputObservers.withExclusive(device.id, validateWrite) {
+        Q36MotionClient(context.applicationContext, device, payload, progress, validateWrite = validateWrite).run()
+    }
+}
 
 internal fun observeQ36Input(
     context: Context,
     device: DeviceIdentity,
     onFrame: (ByteArray) -> Unit,
     onFailure: (String) -> Unit,
+    onSuspended: () -> Unit = {},
 ): Closeable = Q36InputObservers.subscriptions.observe(
     descriptor = device.id,
     open = { frame, failure ->
@@ -182,6 +209,8 @@ internal fun observeQ36Input(
         object : Q36InputConnection {
             override fun close() = close {}
 
+            override fun readBattery(onRead: (DeviceBattery?) -> Unit) = client.readBattery(onRead)
+
             override fun close(onClosed: () -> Unit) {
                 client.close(onClosed)
                 job.cancel()
@@ -190,31 +219,156 @@ internal fun observeQ36Input(
     },
     onFrame = onFrame,
     onFailure = onFailure,
+    onSuspended = onSuspended,
 )
 
 private object Q36InputObservers {
     private val main = Handler(Looper.getMainLooper())
+    private val exclusive = Mutex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val subscriptions = Q36InputSubscriptions { action ->
         if (Looper.myLooper() == main.looper) action() else main.post { action() }
     }
+
+    suspend fun <T> withExclusive(
+        descriptor: String,
+        validate: () -> Unit = {},
+        action: suspend () -> T,
+    ): T = exclusive.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            validate()
+            subscriptions.withSuspended(descriptor) {
+                validate()
+                action().also { validate() }
+            }
+        }
+    }
 }
 
-internal class Q36MotionOperation(
+internal suspend fun readQ36Battery(context: Context, device: DeviceIdentity): DeviceBattery? =
+    Q36InputObservers.subscriptions.readBattery(device.id).let { activeRead ->
+        if (activeRead.handled) activeRead.battery
+        else Q36InputObservers.withExclusive(device.id) {
+            Q36BatteryClient(context.applicationContext, device).run()
+        }
+    }
+
+@SuppressLint("MissingPermission")
+private class Q36BatteryClient(
+    private val app: Context,
+    private val device: DeviceIdentity,
+) : BluetoothGattCallback() {
+    private val main = Handler(Looper.getMainLooper())
+    private val operation = Q36Operation<DeviceBattery?>(
+        schedule = { callback, delay -> main.postDelayed(callback, delay) },
+        clearCallbacks = { main.removeCallbacksAndMessages(null) },
+        release = ::releaseGatt,
+    )
+    private var gatt: BluetoothGatt? = null
+
+    suspend fun run(): DeviceBattery? = operation.runExclusive {
+        operation.post(8_000L) { operation.finish(null) }
+        start()
+    }
+
+    private fun start() {
+        if (!device.isQ36ProKMode()) return operation.finish(null)
+        val manager = app.getSystemService(BluetoothManager::class.java) ?: return operation.finish(null)
+        val adapter = manager.adapter ?: return operation.finish(null)
+        if (!adapter.isEnabled) return operation.finish(null)
+        val peer = adapter.bondedDevices.singleOrNull { candidate ->
+            q36BluetoothNameMatches(device.name, candidate.name.orEmpty())
+        } ?: return operation.finish(null)
+        gatt = peer.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE)
+        if (gatt == null) operation.finish(null)
+    }
+
+    override fun onConnectionStateChange(source: BluetoothGatt, status: Int, newState: Int) {
+        operation.post {
+            if (source !== gatt || operation.finished) return@post
+            if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
+                operation.finish(null)
+            } else if (newState == BluetoothProfile.STATE_CONNECTED && !source.discoverServices()) {
+                operation.finish(null)
+            }
+        }
+    }
+
+    override fun onServicesDiscovered(source: BluetoothGatt, status: Int) {
+        operation.post {
+            if (source !== gatt || operation.finished) return@post
+            val characteristic = if (status == BluetoothGatt.GATT_SUCCESS) {
+                source.services.asSequence().flatMap { it.characteristics.asSequence() }
+                    .firstOrNull { candidate ->
+                        candidate.uuid == UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID) &&
+                            candidate.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
+                    }
+            } else null
+            if (characteristic == null || !source.readCharacteristic(characteristic)) operation.finish(null)
+        }
+    }
+
+    override fun onCharacteristicRead(
+        source: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray,
+        status: Int,
+    ) {
+        operation.post {
+            if (source !== gatt || operation.finished || characteristic.uuid != UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID)) {
+                return@post
+            }
+            operation.finish(if (status == BluetoothGatt.GATT_SUCCESS) BluetoothBatteryLevel.parse(value) else null)
+        }
+    }
+
+    @Deprecated("Android 12 and earlier")
+    @Suppress("DEPRECATION")
+    override fun onCharacteristicRead(
+        source: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        status: Int,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            onCharacteristicRead(source, characteristic, characteristic.value?.copyOf() ?: byteArrayOf(), status)
+        }
+    }
+
+    private fun releaseGatt(onClosed: () -> Unit) {
+        val source = gatt
+        gatt = null
+        if (source != null) {
+            runCatching { source.disconnect() }
+            runCatching { source.close() }
+        }
+        onClosed()
+    }
+}
+
+internal class Q36Operation<T>(
     private val schedule: (Runnable, Long) -> Unit,
     private val clearCallbacks: () -> Unit,
     private val release: (() -> Unit) -> Unit,
 ) : Closeable {
-    private var continuation: CancellableContinuation<Q36MotionSettings>? = null
+    private var continuation: CancellableContinuation<T>? = null
     private val closeCallbacks = ConcurrentLinkedQueue<() -> Unit>()
     private var released = false
     var finished = false
         private set
 
-    suspend fun run(start: () -> Unit): Q36MotionSettings = suspendCancellableCoroutine { result ->
+    suspend fun run(start: () -> Unit): T = suspendCancellableCoroutine { result ->
         continuation = result
         result.invokeOnCancellation { close() }
         post { start() }
+    }
+
+    suspend fun runExclusive(start: () -> Unit): T = try {
+        run(start)
+    } catch (cancelled: CancellationException) {
+        withContext(NonCancellable) {
+            suspendCancellableCoroutine<Unit> { completion -> close { completion.resume(Unit) } }
+        }
+        throw cancelled
     }
 
     fun post(delayMillis: Long = 0L, action: () -> Unit) {
@@ -230,7 +384,7 @@ internal class Q36MotionOperation(
         }, delayMillis)
     }
 
-    fun finish(value: Q36MotionSettings) {
+    fun finish(value: T) {
         stop()?.resume(value)
     }
 
@@ -268,7 +422,7 @@ internal class Q36MotionOperation(
         }
     }
 
-    private fun stop(): CancellableContinuation<Q36MotionSettings>? {
+    private fun stop(): CancellableContinuation<T>? {
         if (finished) return null
         finished = true
         clearCallbacks()
@@ -279,6 +433,79 @@ internal class Q36MotionOperation(
     }
 }
 
+internal typealias Q36MotionOperation = Q36Operation<Q36MotionSettings>
+
+internal class Q36InputBatteryRead(
+    private val polling: Q36InputPolling,
+    private val schedule: (Long, () -> Unit) -> Unit,
+    private val request: () -> Boolean,
+    private val onStalled: () -> Unit,
+) : Closeable {
+    private val callbacks = mutableListOf<(DeviceBattery?) -> Unit>()
+    private var timeoutSerial = 0
+    private var activeRead: Int? = null
+    private var pollingStarted = false
+    private var closed = false
+
+    // Register callers on the input dispatcher before scheduling work that shutdown can clear.
+    fun read(onRead: (DeviceBattery?) -> Unit) {
+        if (closed) return onRead(null)
+        val first = callbacks.isEmpty()
+        callbacks += onRead
+        if (!first) return
+
+        val serial = ++timeoutSerial
+        schedule(5_000L) {
+            if (serial == timeoutSerial) finishRequests(null)
+        }
+        startWhenIdle()
+    }
+
+    fun onPollingStarted() {
+        pollingStarted = true
+        startWhenIdle()
+    }
+
+    private fun startWhenIdle() {
+        if (!pollingStarted || callbacks.isEmpty() || activeRead != null) return
+        val serial = timeoutSerial
+        polling.pauseUntilIdle {
+            schedule(0L) {
+                if (serial == timeoutSerial) submit(serial)
+            }
+        }
+    }
+
+    private fun submit(serial: Int) {
+        if (!request()) return finishRequests(null)
+        activeRead = serial
+        schedule(10_000L) {
+            if (activeRead == serial) onStalled()
+        }
+    }
+
+    fun complete(battery: DeviceBattery?) {
+        if (activeRead == null) return
+        activeRead = null
+        finishRequests(battery)
+    }
+
+    private fun finishRequests(battery: DeviceBattery?) {
+        timeoutSerial++
+        val waiting = callbacks.toList()
+        callbacks.clear()
+        // A caller timeout does not release Android's GATT operation slot.
+        if (!closed && activeRead == null) polling.resume()
+        waiting.forEach { callback -> runCatching { callback(battery) } }
+    }
+
+    override fun close() {
+        closed = true
+        activeRead = null
+        finishRequests(null)
+    }
+}
+
 @SuppressLint("MissingPermission")
 private class Q36MotionClient(
     private val app: Context,
@@ -286,6 +513,7 @@ private class Q36MotionClient(
     writePayload: ByteArray?,
     private val progress: (String) -> Unit,
     onInputFrame: ((ByteArray) -> Unit)? = null,
+    validateWrite: () -> Unit = {},
 ) : BluetoothGattCallback(), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val operation = Q36MotionOperation(
@@ -296,6 +524,7 @@ private class Q36MotionClient(
     private var gatt: BluetoothGatt? = null
     private var control: BluetoothGattCharacteristic? = null
     private var handshakeTarget: BluetoothGattCharacteristic? = null
+    private var batteryCharacteristic: BluetoothGattCharacteristic? = null
     private var notifications = emptyList<BluetoothGattCharacteristic>()
     private var informationReads = emptyList<BluetoothGattCharacteristic>()
     private var informationIndex = 0
@@ -317,6 +546,20 @@ private class Q36MotionClient(
             },
             onFrame = frame,
             onFailure = { message -> fail(IllegalStateException(message)) },
+            onStarted = ::onInputPollingStarted,
+        )
+    }
+    private val batteryRead = inputPolling?.let { polling ->
+        Q36InputBatteryRead(
+            polling = polling,
+            schedule = { delay, action -> operation.post(delay, action) },
+            request = {
+                val source = gatt
+                val characteristic = batteryCharacteristic
+                source != null && characteristic != null &&
+                    runCatching { source.readCharacteristic(characteristic) }.getOrDefault(false)
+            },
+            onStalled = { fail(IllegalStateException("Q36 电量读取未完成，实时输入连接已关闭")) },
         )
     }
     private val configuration = Q36MotionConfiguration(
@@ -325,9 +568,13 @@ private class Q36MotionClient(
         read = ::sendReadRequest,
         write = ::sendSensorWrite,
         onVerified = ::onConfigurationVerified,
+        validateWrite = validateWrite,
     )
 
-    suspend fun run(): Q36MotionSettings = operation.run {
+    suspend fun run(): Q36MotionSettings =
+        if (inputPolling == null) operation.runExclusive(::begin) else operation.run(::begin)
+
+    private fun begin() {
         operation.post(15_000L) {
             when {
                 inputPolling == null -> fail(IllegalStateException("Q36 体感配置读取超时，请确认手柄处于 K 档并已重新连接"))
@@ -406,6 +653,11 @@ private class Q36MotionClient(
                 ?: return@post fail(IllegalStateException("未找到 Q36 厂商控制服务"))
             control = controlService.getCharacteristic(CONTROL_CHARACTERISTIC)
                 ?: return@post fail(IllegalStateException("未找到 Q36 厂商写入特征"))
+            batteryCharacteristic = source.services.asSequence().flatMap { it.characteristics.asSequence() }
+                .firstOrNull { characteristic ->
+                    characteristic.uuid == UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID) &&
+                        characteristic.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
+                }
             val genericService = source.getService(GENERIC_SERVICE)
             handshakeTarget = genericService?.getCharacteristic(HANDSHAKE_CHARACTERISTIC)
             notifications = listOfNotNull(
@@ -474,6 +726,11 @@ private class Q36MotionClient(
         status: Int,
     ) {
         operation.post {
+            if (source !== gatt || finished) return@post
+            if (characteristic === batteryCharacteristic && batteryRead != null) {
+                batteryRead.complete(if (status == BluetoothGatt.GATT_SUCCESS) BluetoothBatteryLevel.parse(value) else null)
+                return@post
+            }
             if (source !== gatt || phase != Phase.READING_INFORMATION ||
                 characteristic !== informationReads.getOrNull(informationIndex)
             ) return@post
@@ -487,6 +744,12 @@ private class Q36MotionClient(
             informationIndex++
             readNextInformation(source)
         }
+    }
+
+    fun readBattery(onRead: (DeviceBattery?) -> Unit) = batteryRead?.read(onRead) ?: onRead(null)
+
+    private fun onInputPollingStarted() {
+        batteryRead?.onPollingStarted()
     }
 
     private fun enableNextNotification(source: BluetoothGatt) {
@@ -689,6 +952,8 @@ private class Q36MotionClient(
         gatt = null
         control = null
         handshakeTarget = null
+        batteryCharacteristic = null
+        batteryRead?.close()
         notifications = emptyList()
         informationReads = emptyList()
         pendingDescriptor = null

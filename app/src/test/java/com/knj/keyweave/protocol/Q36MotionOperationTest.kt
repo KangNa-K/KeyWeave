@@ -1,11 +1,14 @@
 package com.knj.keyweave.protocol
 
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.Q36MotionSettings
 import java.io.Closeable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
@@ -215,6 +218,93 @@ class Q36MotionOperationTest {
             session.drain()
             result.join()
         }
+        assertEquals(1, session.releases)
+    }
+
+    @Test fun batteryReadCanPausePollingAfterCurrentWriteAndResumeIt() {
+        val session = InputSession(autoComplete = false)
+        var idle = false
+        session.polling.start()
+        session.polling.pauseUntilIdle { idle = true }
+
+        assertFalse(idle)
+        session.completions.single().invoke()
+        assertTrue(idle)
+        assertEquals(1, session.requests.size)
+
+        session.polling.resume()
+
+        assertEquals(2, session.requests.size)
+        session.polling.close()
+    }
+
+    @Test fun batteryTimeoutKeepsPollingPausedUntilLateGattCallback() = runBlocking {
+        val session = BatterySession()
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { session.run() }
+        session.operation.advanceBy(0L)
+        session.battery.read(session.results::add)
+        session.battery.read(session.results::add)
+        session.operation.advanceBy(5_000L)
+
+        assertEquals(listOf<DeviceBattery?>(null, null), session.results)
+        assertEquals(1, session.reads)
+        assertEquals(1, session.writes)
+
+        val reading = DeviceBattery(percent = 70)
+        session.battery.read(session.results::add)
+        session.complete(reading)
+        assertEquals(listOf(null, null, reading), session.results)
+        assertEquals(2, session.writes)
+        session.operation.advanceBy(6_000L)
+        assertFalse(session.operation.operation.finished)
+        assertEquals(1, session.reads)
+        stream.cancel()
+        session.operation.drain()
+        stream.join()
+    }
+
+    @Test fun stalledGattReadClosesOnceWithoutTryingToResumePolling() = runBlocking {
+        val session = BatterySession()
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { runCatching { session.run() } }
+        session.operation.advanceBy(0L)
+        session.battery.read(session.results::add)
+        session.operation.advanceBy(10_119L)
+        assertFalse(session.operation.operation.finished)
+
+        session.operation.advanceBy(1L)
+        assertEquals("stalled battery read", stream.await().exceptionOrNull()?.message)
+        assertEquals(listOf<DeviceBattery?>(null), session.results)
+        assertEquals(1, session.writes)
+        assertEquals(1, session.operation.releases)
+    }
+
+    @Test fun disconnectCompletesBatteryRequestBeforeItsQueuedSubmissionRuns() = runBlocking {
+        val session = BatterySession()
+        val stream = async(start = CoroutineStart.UNDISPATCHED) { runCatching { session.run() } }
+        session.operation.advanceBy(120L)
+        session.operation.operation.post { session.operation.operation.fail(IllegalStateException("disconnected")) }
+        session.battery.read(session.results::add)
+
+        session.operation.drain()
+
+        assertEquals("disconnected", stream.await().exceptionOrNull()?.message)
+        assertEquals(listOf<DeviceBattery?>(null), session.results)
+        assertEquals(0, session.reads)
+        assertEquals(1, session.operation.releases)
+    }
+
+    @Test fun cancellingAnExclusiveOperationWaitsForGattRelease() = runBlocking {
+        val session = Session(releaseDelay = 240L)
+        val result = async(start = CoroutineStart.UNDISPATCHED) { session.operation.runExclusive {} }
+        session.next()
+        result.cancel()
+        yield()
+        session.advanceBy(239L)
+        assertFalse(result.isCompleted)
+
+        session.advanceBy(1L)
+        result.join()
+        assertTrue(result.isCancelled)
         assertEquals(1, session.releases)
     }
 
@@ -1085,6 +1175,78 @@ class Q36MotionOperationTest {
         session.drain()
     }
 
+    @Test fun exclusiveActionWaitsForLastSubscriptionToFinishClosing() = runBlocking {
+        val session = SubscriptionSession(autoClose = false)
+        val first = session.observe()
+        session.drain()
+        first.close()
+        session.drain()
+        var entered = false
+        val exclusive = async(start = CoroutineStart.UNDISPATCHED) {
+            session.subscriptions.withSuspended("q36") { entered = true }
+        }
+        session.drain()
+        yield()
+        assertFalse(entered)
+
+        session.sources.single().completeClose()
+        session.drain()
+        exclusive.await()
+        assertTrue(entered)
+        assertEquals(1, session.sources.single().closes)
+    }
+
+    @Test fun replacementExclusiveActionWaitsForCloseAfterEarlierWaitIsCancelled() = runBlocking {
+        val session = SubscriptionSession(autoClose = false)
+        val subscription = session.observe()
+        session.drain()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            session.subscriptions.withSuspended("q36") { error("entered before close") }
+        }
+        session.drain()
+        first.cancelAndJoin()
+        session.drain()
+        var entered = false
+        val replacement = async(start = CoroutineStart.UNDISPATCHED) {
+            session.subscriptions.withSuspended("q36") { entered = true }
+        }
+        session.drain()
+        yield()
+        assertFalse(entered)
+        assertTrue(session.subscriptions.hasInputReservation("q36"))
+        assertEquals(1, session.sources.single().closes)
+
+        session.sources.single().completeClose()
+        session.drain()
+        replacement.await()
+        session.drain()
+        assertTrue(entered)
+        assertEquals(2, session.sources.size)
+        subscription.close()
+        session.drain()
+        session.sources.last().completeClose()
+        session.drain()
+    }
+
+    @Test fun replacementSubscriberReservesInputWhileOldConnectionCloses() {
+        val session = SubscriptionSession(autoClose = false)
+        val first = session.observe()
+        session.drain()
+        first.close()
+        session.drain()
+        assertFalse(session.subscriptions.hasInputReservation("q36"))
+
+        val waiting = session.observe()
+        session.drain()
+        assertTrue(session.subscriptions.hasInputReservation("q36"))
+        waiting.close()
+        session.drain()
+        assertFalse(session.subscriptions.hasInputReservation("q36"))
+
+        session.sources.single().completeClose()
+        session.drain()
+    }
+
     @Test fun cancellingWaitingSubscriptionSkipsReplacementConnection() {
         val session = SubscriptionSession(autoClose = false)
         val first = session.observe()
@@ -1304,7 +1466,51 @@ class Q36MotionOperationTest {
         }
     }
 
-    private class Session(releaseDelay: Long = 0L) {
+    private class BatterySession {
+        var reads = 0
+        var writes = 0
+        var gattReading = false
+        val results = mutableListOf<DeviceBattery?>()
+        val operation = Session(onRelease = ::close)
+        private val polling = Q36InputPolling(
+            schedule = { delay, action -> operation.operation.post(delay, action) },
+            request = { _, complete ->
+                assertFalse("poll write while GATT is reading", gattReading)
+                writes++
+                operation.operation.post(120L, complete)
+                true
+            },
+            onFrame = {},
+            onFailure = { error(it) },
+        )
+        val battery = Q36InputBatteryRead(
+            polling = polling,
+            schedule = { delay, action -> operation.operation.post(delay, action) },
+            request = {
+                reads++
+                gattReading = true
+                true
+            },
+            onStalled = { operation.operation.fail(IllegalStateException("stalled battery read")) },
+        )
+
+        suspend fun run() = operation.operation.run {
+            polling.start()
+            battery.onPollingStarted()
+        }
+
+        fun complete(reading: DeviceBattery) {
+            gattReading = false
+            battery.complete(reading)
+        }
+
+        private fun close() {
+            polling.close()
+            battery.close()
+        }
+    }
+
+    private class Session(releaseDelay: Long = 0L, onRelease: () -> Unit = {}) {
         val callbacks = mutableListOf<Pair<Long, Runnable>>()
         var now = 0L
             private set
@@ -1314,6 +1520,7 @@ class Q36MotionOperationTest {
             clearCallbacks = callbacks::clear,
             release = { complete ->
                 releases++
+                onRelease()
                 if (releaseDelay == 0L) complete()
                 else operation.postRelease(releaseDelay, complete)
             },

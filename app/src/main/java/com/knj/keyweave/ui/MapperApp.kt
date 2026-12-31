@@ -68,6 +68,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.CustomDeviceTemplate
 import com.knj.keyweave.model.customDeviceIdentities
@@ -95,7 +97,9 @@ import com.knj.keyweave.tourbox.TourBoxPress
 import com.knj.keyweave.tourbox.TourBoxWheel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.knj.keyweave.presets.PresetRepository
@@ -222,6 +226,19 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
         mutableStateOf(startupPreferences.getStringSet(REMOVED_DEVICES, null).orEmpty())
     }
     val connectedIds = state.devices.filter { it.connected }.map { it.identity.id }.toSet()
+    val batteryPage = page.takeIf { it == Page.MAPPINGS || it == Page.DEVICES }
+    val batteryConnections = state.devices.filter { it.connected && !it.needsConfirmation }
+        .associate { it.identity.id to it.runtimeId }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(host, lifecycle, batteryPage, batteryConnections, state.keyboardReady) {
+        if (batteryPage == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                host.refreshDeviceBatteries()
+                delay(5 * 60_000L)
+            }
+        }
+    }
     LaunchedEffect(host) {
         try {
             apps = host.listApps()
@@ -973,6 +990,7 @@ private fun MapperWorkspace(host: UiHost, tourBoxLaunchRequest: Int, state: UiSt
                                     if (device.id == tourBox?.id) tourBoxModel.title
                                     else customTemplatesByDevice[device.id]?.name ?: device.name,
                                     removal = ChoiceRemoval.DEVICE.takeIf { state.devicesLoaded && device.id !in connectedIds },
+                                    battery = state.deviceBatteries[device.id].takeIf { device.id in batteryConnections },
                                 )
                             } + offlineTemplates.map { (id, template) ->
                                 WorkbenchChoice(id, "${template.name} · 离线模板")

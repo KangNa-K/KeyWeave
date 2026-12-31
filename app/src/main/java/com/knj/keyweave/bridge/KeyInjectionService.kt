@@ -4,6 +4,9 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import com.knj.keyweave.bridge.service.ReflectionInputEventGateway
+import com.knj.keyweave.bridge.service.HidProbeTarget
+import com.knj.keyweave.bridge.service.JoyConHidReader
+import com.knj.keyweave.bridge.service.inputEventLinks
 import com.knj.keyweave.bridge.service.MouseDragExecutor
 import com.knj.keyweave.bridge.service.ShellInputProbe
 import com.knj.keyweave.bridge.service.ShellStylusReader
@@ -12,6 +15,7 @@ import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.JoyConRumbleSettings
 import com.knj.keyweave.model.JoyConSleepSettings
 import com.knj.keyweave.model.Transport
+import com.knj.keyweave.model.isFirstGenerationJoyCon
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -149,6 +153,45 @@ class KeyInjectionService : IKeyInjection.Stub() {
             wheels[listener.asBinder()]
         }
         stream?.configureJoyConSleep(runtimeId, idleMinutes, inUse)
+    }
+
+    override fun readJoyConBatteryStatus(
+        client: IBinder, descriptor: String, deviceName: String, vendorId: Int, productId: Int, runtimeId: Int,
+    ): Int = withJoyConBatteryReader(client, descriptor, deviceName, vendorId, productId, runtimeId) { reader ->
+        reader.queryBatteryStatus()
+    } ?: -1
+
+    override fun readJoyConBatterySample(
+        client: IBinder, descriptor: String, deviceName: String, vendorId: Int, productId: Int, runtimeId: Int,
+    ): IntArray? = withJoyConBatteryReader(client, descriptor, deviceName, vendorId, productId, runtimeId) { reader ->
+        reader.queryBatterySample()?.let { intArrayOf(it.batteryStatus, it.voltageMillivolts ?: -1) }
+    }
+
+    private fun <T> withJoyConBatteryReader(
+        client: IBinder, descriptor: String, deviceName: String, vendorId: Int, productId: Int, runtimeId: Int,
+        read: (JoyConHidReader) -> T?,
+    ): T? {
+        if (client != this.client || !client.isBinderAlive || destroyed || runtimeId < 0) return null
+        val device = DeviceIdentity(descriptor, deviceName, Transport.HID, vendorId, productId)
+        if (!device.isFirstGenerationJoyCon || descriptor.isBlank() || deviceName.isBlank()) return null
+        return runCatching {
+            val dump = ProcessBuilder("/system/bin/dumpsys", "-t", "2", "input").redirectErrorStream(true).start()
+            val target = try {
+                dump.inputStream.bufferedReader().use { reader ->
+                    HidProbeTarget.resolve(reader.lineSequence(), device).also {
+                        while (reader.readLine() != null) continue
+                    }
+                }.takeIf { dump.waitFor() == 0 && it?.readerId == runtimeId }
+            } finally {
+                dump.destroy()
+            } ?: return null
+            val instance = target.withJoyConInputLinks(device, inputEventLinks(), includeImu = false)
+                ?.joyConSysfsPath ?: return null
+            JoyConHidReader.open(instance)?.use { lease ->
+                if (client != this.client || !client.isBinderAlive || destroyed) return null
+                read(lease.reader)?.takeIf { client == this.client && !destroyed && lease.reader.matches(instance) }
+            }
+        }.getOrNull()
     }
 
     private fun stopReaders() {

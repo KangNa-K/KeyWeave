@@ -29,6 +29,8 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.BluetoothBatteryLevel
+import com.knj.keyweave.model.DeviceBattery
 import java.util.UUID
 
 /** BLE discovery, GATT initialization and reconnection. State is confined to the main thread. */
@@ -38,6 +40,7 @@ internal class TourBoxBleController(
     private val haptics: () -> Map<TourBoxWheel, TourBoxHapticSetting>,
     private val onStatus: (TourBoxStatus) -> Unit,
     private val onInput: (List<TourBoxControlEvent>, Long) -> Unit,
+    private val onBattery: (DeviceIdentity, DeviceBattery?) -> Unit,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -122,6 +125,10 @@ internal class TourBoxBleController(
 
     fun applyHaptics() {
         activeSession?.applyHaptics()
+    }
+
+    fun readBattery() {
+        activeSession?.readBattery()
     }
 
     fun startLearning() {
@@ -307,6 +314,16 @@ internal class TourBoxBleController(
         private var requestedHaptics = emptyMap<TourBoxWheel, TourBoxHapticSetting>()
         private var hapticWriteFailed = false
         private var packetIndex = 0
+        private var batteryCharacteristic: BluetoothGattCharacteristic? = null
+        private var batteryReadOutstanding = false
+        private var batteryReadPending = false
+        private var hapticsPending = false
+        private val stalledBatteryRead = Runnable {
+            hapticsPending = false
+            if (activeSession === this && batteryReadOutstanding && haptics() != appliedHaptics) {
+                fail("TourBox 电量读取未完成，正在恢复蓝牙连接。")
+            }
+        }
 
         private val scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) = handleScanResult(result)
@@ -389,6 +406,42 @@ internal class TourBoxBleController(
                             finishInitialization()
                         }
                     }
+                }
+            }
+
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+                status: Int,
+            ) = postGatt(gatt) {
+                if (characteristic !== batteryCharacteristic || !batteryReadOutstanding) return@postGatt
+                mainHandler.removeCallbacks(stalledBatteryRead)
+                batteryReadOutstanding = false
+                connectedIdentity()?.let { identity ->
+                    onBattery(identity, if (status == BluetoothGatt.GATT_SUCCESS) {
+                        BluetoothBatteryLevel.parse(value)
+                    } else null)
+                }
+                if (hapticsPending) {
+                    hapticsPending = false
+                    applyHaptics()
+                }
+                if (batteryReadPending) {
+                    batteryReadPending = false
+                    readBattery()
+                }
+            }
+
+            @Deprecated("Android delivers this callback on API 30–32")
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int,
+            ) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    onCharacteristicRead(gatt, characteristic, characteristic.value?.copyOf() ?: byteArrayOf(), status)
                 }
             }
 
@@ -590,6 +643,11 @@ internal class TourBoxBleController(
             commandCharacteristic = service.getCharacteristic(COMMAND_UUID)
                 ?.takeIf { (it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 }
                 ?: return missingService("FFF2 免响应写入")
+            batteryCharacteristic = gatt.services.asSequence().flatMap { it.characteristics.asSequence() }
+                .firstOrNull { characteristic ->
+                    characteristic.uuid == UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID) &&
+                        characteristic.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0
+                }
             subscribe(gatt)
         }
 
@@ -604,11 +662,40 @@ internal class TourBoxBleController(
         fun applyHaptics() = bluetoothCall {
             if (!isReady || hapticWriteFailed || !deviceHapticsSupported() || step == Step.HAPTICS_WRITING) return@bluetoothCall
             val desired = haptics()
-            if (desired == appliedHaptics) return@bluetoothCall
+            if (desired == appliedHaptics) {
+                hapticsPending = false
+                mainHandler.removeCallbacks(stalledBatteryRead)
+                return@bluetoothCall
+            }
+            if (batteryReadOutstanding) {
+                if (!hapticsPending) {
+                    hapticsPending = true
+                    mainHandler.postDelayed(stalledBatteryRead, BATTERY_GATT_RECOVERY_MS)
+                }
+                return@bluetoothCall
+            }
             requestedHaptics = desired
             hapticPackets = TourBoxProtocol.hapticPackets(desired)
             hapticPacketIndex = 0
             writeNextHapticPacket()
+        }
+
+        fun readBattery() = bluetoothCall {
+            if (!isReady || batteryReadOutstanding) {
+                if (acceptsInput) batteryReadPending = true
+                return@bluetoothCall
+            }
+            val identity = connectedIdentity()
+            val characteristic = batteryCharacteristic
+            val connection = gatt
+            if (identity == null || characteristic == null || connection == null) {
+                identity?.let { onBattery(it, null) }
+                return@bluetoothCall
+            }
+            batteryReadOutstanding = runCatching { connection.readCharacteristic(characteristic) }.getOrDefault(false)
+            if (!batteryReadOutstanding) {
+                onBattery(identity, null)
+            }
         }
 
         private fun deviceHapticsSupported(): Boolean {
@@ -642,6 +729,10 @@ internal class TourBoxBleController(
             step = Step.READY
             report("${device?.name ?: "TourBox"} 已通过蓝牙连接", connectedIdentity())
             applyHaptics()
+            if (batteryReadPending) {
+                batteryReadPending = false
+                readBattery()
+            }
         }
 
         private fun failHapticWrite(reason: String) {
@@ -686,6 +777,7 @@ internal class TourBoxBleController(
             val identity = TourBoxDeviceIdentity.ble(connected.address, connected.name)
             report("${identity.name} 已通过蓝牙连接", identity)
             applyHaptics()
+            readBattery()
         }
 
         @Suppress("DEPRECATION")
@@ -805,6 +897,7 @@ internal class TourBoxBleController(
         }
 
         fun dispose() {
+            mainHandler.removeCallbacks(stalledBatteryRead)
             mainHandler.removeCallbacksAndMessages(this)
             releaseBluetooth { stopScan() }
             readySince?.let {
@@ -847,6 +940,7 @@ internal class TourBoxBleController(
         const val SUBSCRIPTION_TO_UNLOCK_DELAY_MS = 80L
         const val UNLOCK_TO_CONFIGURATION_DELAY_MS = 1_000L
         const val CONFIGURATION_PACKET_DELAY_MS = 10L
+        const val BATTERY_GATT_RECOVERY_MS = 10_000L
         val SERVICE_UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
         val NOTIFY_UUID = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
         val COMMAND_UUID = UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")

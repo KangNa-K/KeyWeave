@@ -20,6 +20,9 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import kotlin.concurrent.thread
 
+private const val CONTROLLER_STATE: Byte = 0x00
+private const val BATTERY_VOLTAGE: Byte = 0x50
+
 /** Read only rail buttons missing from the driver's EV_KEY capability list. */
 internal class JoyConRails(right: Boolean, keys: Set<Int>) {
     private val layout = if (right) HidDiagram.JOY_CON_RIGHT else HidDiagram.JOY_CON_LEFT
@@ -83,7 +86,6 @@ internal class JoyConHidReader private constructor(
 ) {
     companion object {
         private const val ENABLE_RUMBLE: Byte = 0x48
-        private const val CONTROLLER_STATE: Byte = 0x00
         private const val SET_HCI_STATE: Byte = 0x06
         private val active = mutableMapOf<String, JoyConHidReader>()
         private val nodeName = Regex("hidraw[0-9]+")
@@ -187,7 +189,11 @@ internal class JoyConHidReader private constructor(
     private var sleepSentAtMs: Long? = null
     private var buttonsHeld: Boolean? = null
     private val buttonObservers = mutableSetOf<(Boolean) -> Unit>()
-    private var controllerState: ArrayBlockingQueue<Boolean>? = null
+    private val controllerStateLock = Any()
+    private class StateQuery(val subcommand: Byte) {
+        val reply = ArrayBlockingQueue<JoyConControllerState>(1)
+    }
+    private var controllerState: StateQuery? = null
 
     @Synchronized
     fun watchButtons(observer: (Boolean) -> Unit): Boolean? {
@@ -203,14 +209,21 @@ internal class JoyConHidReader private constructor(
 
     val canWrite get() = available && writable
 
-    fun queryButtons(): Boolean? {
-        val reply = ArrayBlockingQueue<Boolean>(1)
+    fun queryButtons(): Boolean? = queryControllerState()?.buttonsHeld
+
+    fun queryBatteryStatus(): Int? = queryControllerState()?.batteryStatus
+
+    fun queryBatterySample(): JoyConControllerState? =
+        queryControllerState(BATTERY_VOLTAGE) ?: queryControllerState()
+
+    private fun queryControllerState(subcommand: Byte = CONTROLLER_STATE): JoyConControllerState? = synchronized(controllerStateLock) {
+        val query = StateQuery(subcommand)
         synchronized(this) {
-            if (controllerState != null || !runCatching { writeReport(CONTROLLER_STATE) }.getOrDefault(false)) return null
-            controllerState = reply
+            if (!runCatching { writeReport(subcommand) }.getOrDefault(false)) return null
+            controllerState = query
         }
-        return try {
-            reply.poll(450, MILLISECONDS)
+        try {
+            query.reply.poll(450, MILLISECONDS)
         } finally {
             synchronized(this) { controllerState = null }
         }
@@ -249,9 +262,9 @@ internal class JoyConHidReader private constructor(
                         } else {
                             gyroReports.offer(report, size, System.nanoTime())
                         }
-                        if (size >= 15 && report[0] == 0x21.toByte() && report[14] == CONTROLLER_STATE &&
-                            report[13].toInt() and 0x80 != 0
-                        ) controllerState?.offer(joyConStandardButtonsHeld(report))
+                        controllerState?.let { pending ->
+                            joyConControllerState(report, size, pending.subcommand)?.let(pending.reply::offer)
+                        }
                         val next = if (buttonObservers.isEmpty()) null else joyConInputButtonsHeld(report, size)
                         if (next != null && buttonsHeld != next) {
                             buttonsHeld = next
@@ -473,6 +486,28 @@ internal class JoyConHidReader private constructor(
         available = false
         runCatching { Os.close(fd) }
     }
+}
+
+internal data class JoyConControllerState(
+    val buttonsHeld: Boolean,
+    val batteryStatus: Int,
+    val voltageMillivolts: Int? = null,
+)
+
+internal fun joyConControllerState(
+    report: ByteArray,
+    size: Int,
+    subcommand: Byte = CONTROLLER_STATE,
+): JoyConControllerState? {
+    if (size !in 15..report.size || report[0] != 0x21.toByte() || report[14] != subcommand ||
+        report[13].toInt() and 0x80 == 0
+    ) return null
+    val voltage = if (subcommand == BATTERY_VOLTAGE && size >= 17 && report[13] == 0xd0.toByte()) {
+        val raw = (report[15].toInt() and 0xff) or ((report[16].toInt() and 0xff) shl 8)
+        // Each unit from 0x50 represents approximately 2.5 mV at the battery.
+        raw.takeIf { it in 1200..1800 }?.let { (it * 5 + 1) / 2 }
+    } else null
+    return JoyConControllerState(joyConStandardButtonsHeld(report), report[2].toInt() and 0xff, voltage)
 }
 
 private fun joyConStandardButtonsHeld(report: ByteArray): Boolean =

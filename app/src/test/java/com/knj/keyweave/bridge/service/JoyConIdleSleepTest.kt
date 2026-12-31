@@ -4,6 +4,48 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class JoyConIdleSleepTest {
+    @Test fun voltageReplyRequiresTheExpectedSubcommandAndValidPayload() {
+        val reply = ByteArray(49).apply {
+            this[0] = 0x21
+            this[2] = 0x76
+            this[13] = 0xd0.toByte()
+            this[14] = 0x50
+            this[15] = 0xe1.toByte()
+            this[16] = 0x05
+        }
+        assertEquals(JoyConControllerState(false, 0x76, 3763), joyConControllerState(reply, 17, 0x50))
+        assertNull(joyConControllerState(reply, reply.size))
+        assertNull(joyConControllerState(reply, 14, 0x50))
+        assertEquals(JoyConControllerState(false, 0x76), joyConControllerState(reply, 16, 0x50))
+
+        reply[13] = 0
+        assertNull(joyConControllerState(reply, reply.size, 0x50))
+        reply[13] = 0x80.toByte()
+        assertNull(joyConControllerState(reply, reply.size, 0x50)?.voltageMillivolts)
+        reply[13] = 0xd0.toByte()
+        reply[16] = 0
+        assertNull(joyConControllerState(reply, reply.size, 0x50)?.voltageMillivolts)
+    }
+
+    @Test fun controllerStateCarriesButtonsAndBatteryInAnAcknowledgedReply() {
+        val reply = ByteArray(49)
+        reply[0] = 0x21
+        reply[2] = 0x96.toByte()
+        reply[5] = 0x40
+        reply[13] = 0x80.toByte()
+        assertEquals(JoyConControllerState(true, 0x96), joyConControllerState(reply, reply.size))
+        assertNull(joyConControllerState(reply, 14))
+
+        reply[14] = 0x03
+        assertNull(joyConControllerState(reply, reply.size))
+        reply[14] = 0x00
+        reply[13] = 0
+        assertNull(joyConControllerState(reply, reply.size))
+        reply[13] = 0x80.toByte()
+        reply[0] = 0x30
+        assertNull(joyConControllerState(reply, reply.size))
+    }
+
     @Test fun leftAndRightUseIndependentDeadlinesAndWakeStartsFresh() {
         var now = 0L
         val left = JoyConIdleActivity { now }

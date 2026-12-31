@@ -14,6 +14,7 @@ import com.knj.keyweave.model.isRightJoyCon
 import com.knj.keyweave.model.joyConLayout
 import com.knj.keyweave.model.joyConControls
 import com.knj.keyweave.model.supportsJoyConSleep
+import com.knj.keyweave.model.isFirstGenerationJoyCon
 import com.knj.keyweave.model.stickKey
 import com.knj.keyweave.model.readMicroKeys
 import com.knj.keyweave.model.microDefaultForScan
@@ -33,6 +34,7 @@ import com.knj.keyweave.model.q36SignalForSlot
 import com.knj.keyweave.protocol.probeUsb
 import com.knj.keyweave.protocol.observeQ36Input
 import com.knj.keyweave.protocol.Q36VendorInputCodec
+import com.knj.keyweave.protocol.readQ36Battery
 import com.knj.keyweave.runtime.joycon2.JoyCon2BleManager
 import com.knj.keyweave.ui.UiHidSignal
 import com.knj.keyweave.ui.PadRotation
@@ -54,6 +56,8 @@ import android.view.ViewConfiguration
 import com.knj.keyweave.bridge.KeyboardBridge
 import com.knj.keyweave.model.ConfigStore
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.DeviceBattery
+import com.knj.keyweave.model.JoyConBatterySample
 import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.KeyMode
 import com.knj.keyweave.model.MacroStep
@@ -92,6 +96,7 @@ import com.knj.keyweave.touch.MouseDragOriginPicker
 import com.knj.keyweave.tourbox.TourBoxManager
 import com.knj.keyweave.ui.UiDiagnostic
 import com.knj.keyweave.ui.UiLearnedInput
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -155,6 +160,11 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private val wheelSessions = mutableMapOf<HidDevices.Entry, InputProbe>()
     private val joyConReaders = mutableSetOf<HidDevices.Entry>()
     val joyConSleepStatus = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val mutableDeviceBatteries = MutableStateFlow<Map<String, DeviceBattery?>>(emptyMap())
+    val deviceBatteries = mutableDeviceBatteries.asStateFlow()
+    private val hidBatteries = mutableMapOf<HidDevices.Entry, DeviceBattery>()
+    private val hidBatteryReads = mutableMapOf<HidDevices.Entry, Job>()
+    private var tourBoxBattery: Pair<String, DeviceBattery>? = null
     private val joyConGyroReaders = mutableMapOf<HidDevices.Entry, Int>()
     private val railPresses = mutableMapOf<HidDevices.Entry, MutableMap<Int, Long>>()
     private val foregroundSticks = mutableMapOf<HidDevices.Entry, JoyConDirections>()
@@ -346,7 +356,13 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private var planBarWindow: PlanBarOverlay? = null
     private var feedbackWindow: ActionFeedbackOverlay? = null
     private var presetToast: android.widget.Toast? = null
-    val hid = HidDevices(context, ::loseConnection)
+    val hid: HidDevices = HidDevices(context) { connection ->
+        hidBatteryReads.keys.filter { HidDevices.connection(it.runtimeId) == connection }
+            .forEach { hidBatteryReads.remove(it)?.cancel() }
+        hidBatteries.keys.removeAll { HidDevices.connection(it.runtimeId) == connection }
+        publishDeviceBatteries()
+        loseConnection(connection)
+    }
     private val joyCon2 = JoyCon2BleManager(
         context = context,
         scope = scope,
@@ -360,10 +376,91 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         onStatus = { id, message ->
             message?.let { joyConSleepStatus.value += id to it }
         },
+        onBattery = { id, battery ->
+            hid.entries.value.singleOrNull { it.identity.id == id && it.identity.isJoyCon2Ble }
+                ?.let { updateHidBattery(it, battery) }
+        },
     )
     val joyConFeedback = JoyConFeedback(context, scope, bridge, hid, store.config, joyCon2)
     val tourBox = TourBoxManager(context, ::handleTourBox, ::loseTourBox) {
         store.config.value.tourBoxHaptics
+    }.also { manager ->
+        manager.setBatteryListener { id, battery ->
+            val status = manager.status.value
+            if (status.connected && status.device?.id == id && battery != null) {
+                tourBoxBattery = id to battery
+                publishDeviceBatteries()
+            }
+        }
+    }
+
+    fun refreshDeviceBatteries() {
+        hid.entries.value.filter(hid::permitted).forEach { entry ->
+            val battery = hid.deviceBattery(entry)
+            when {
+                battery != null -> {
+                    hidBatteryReads.remove(entry)?.cancel()
+                    updateHidBattery(entry, battery)
+                }
+                entry.identity.isFirstGenerationJoyCon && bridge.state.value == KeyboardBridge.State.READY ->
+                    launchHidBatteryRead(entry) { bridge.readJoyConBattery(entry.identity, entry.runtimeId) }
+                entry.identity.isQ36ProKMode() ->
+                    launchHidBatteryRead(entry) { readQ36Battery(appContext, entry.identity) }
+            }
+        }
+        joyCon2.refreshBatteries()
+        tourBox.refreshBattery()
+    }
+
+    suspend fun readJoyConBatterySample(device: DeviceIdentity): JoyConBatterySample? {
+        if (!device.isFirstGenerationJoyCon) return null
+        val entry = hid.entries.value.singleOrNull {
+            it.identity == device && it.runtimeId >= 0 && hid.permitted(it)
+        } ?: return null
+        val sample = bridge.readJoyConBatterySample(entry.identity, entry.runtimeId) ?: return null
+        if (entry !in hid.entries.value || !hid.permitted(entry)) return null
+        Log.i(
+            "KeyWeaveJoyConBattery",
+            "device=${device.joyConLayout()} runtime=${entry.runtimeId} status=${sample.status} " +
+                "level=${sample.level} charging=${sample.charging} voltageMv=${sample.voltageMillivolts}",
+        )
+        return sample
+    }
+
+    private fun launchHidBatteryRead(entry: HidDevices.Entry, read: suspend () -> DeviceBattery?) {
+        if (entry in hidBatteryReads) return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val battery = read()
+                if (hidBatteryReads[entry] === coroutineContext[Job]) updateHidBattery(entry, battery)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("KeyWeaveBattery", "Unable to read HID battery", failure)
+            } finally {
+                if (hidBatteryReads[entry] === coroutineContext[Job]) hidBatteryReads.remove(entry)
+            }
+        }
+        hidBatteryReads[entry] = job
+        job.start()
+    }
+
+    private fun updateHidBattery(entry: HidDevices.Entry, battery: DeviceBattery?) {
+        if (battery == null || entry !in hid.entries.value || !hid.permitted(entry)) return
+        hidBatteries[entry] = battery
+        publishDeviceBatteries()
+    }
+
+    private fun publishDeviceBatteries() {
+        val status = tourBox.status.value
+        mutableDeviceBatteries.value = buildMap {
+            hidBatteries.forEach { (entry, battery) ->
+                if (entry in hid.entries.value && hid.permitted(entry)) put(entry.identity.id, battery)
+            }
+            tourBoxBattery?.let { (id, battery) ->
+                if (status.connected && status.device?.id == id) put(id, battery)
+            }
+        }
     }
 
     private data class LearnRequest(
@@ -433,7 +530,15 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
         scope.launch { hid.entries.collect { refreshPlanBar() } }
         scope.launch { hid.confirmedDevices.collect { refreshPlanBar() } }
         scope.launch { tourBox.status.collect { refreshStylus() } }
-        scope.launch { tourBox.status.collect { refreshPlanBar() } }
+        scope.launch {
+            tourBox.status.collect { status ->
+                if (!status.connected && tourBoxBattery != null) {
+                    tourBoxBattery = null
+                    publishDeviceBatteries()
+                }
+                refreshPlanBar()
+            }
+        }
         scope.launch {
             store.config.collect {
                 synchronizeConfig()
@@ -1561,6 +1666,8 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
                     if (q36Sessions[entry] === session) openQ36Input(session)
                 }
             }
+        }, onSuspended = {
+            if (q36Sessions[entry] === session) releaseQ36Keys(session)
         })
         if (q36Sessions[entry] === session) session.reader = reader else reader.close()
     }
@@ -3202,6 +3309,10 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     }
 
     private fun loseTourBox(id: String) {
+        if (tourBoxBattery?.first == id) {
+            tourBoxBattery = null
+            publishDeviceBatteries()
+        }
         val connection = tourBoxConnection(id)
         loseConnection(connection)
     }

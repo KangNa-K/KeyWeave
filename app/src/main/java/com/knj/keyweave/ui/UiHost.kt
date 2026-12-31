@@ -1,6 +1,8 @@
 package com.knj.keyweave.ui
 
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.DeviceBattery
+import com.knj.keyweave.model.JoyConBatterySample
 import com.knj.keyweave.model.GestureSettings
 import com.knj.keyweave.model.HidDiagram
 import com.knj.keyweave.model.InputControl
@@ -119,6 +121,8 @@ interface UiHost {
     suspend fun learnSignal(deviceId: String): InputControl.Key
     fun reconnectUsb(deviceId: String)
     fun observeHid(device: DeviceIdentity, source: String, update: (String) -> Unit): java.io.Closeable
+    fun refreshDeviceBatteries() = Unit
+    suspend fun readJoyConBatterySample(device: DeviceIdentity): JoyConBatterySample? = null
     suspend fun readQ36Motion(device: DeviceIdentity, progress: (String) -> Unit = {}): Q36MotionSettings =
         error("当前宿主不支持 Q36 厂商体感配置")
     suspend fun writeQ36Motion(
@@ -188,6 +192,7 @@ data class UiState(
     val devicesLoaded: Boolean = false,
     val joyConRumbleStatus: Map<String, UiJoyConRumbleStatus> = emptyMap(),
     val joyConSleepStatus: Map<String, String> = emptyMap(),
+    val deviceBatteries: Map<String, DeviceBattery?> = emptyMap(),
 ) {
     val accessibilityReady get() = accessibility == AccessibilityStatus.CONNECTED
 }
@@ -220,6 +225,7 @@ data class UiDevice(
     val identity: DeviceIdentity,
     val connected: Boolean = true,
     val needsConfirmation: Boolean = false,
+    val runtimeId: Int? = null,
 )
 
 data class UiLearnedInput(

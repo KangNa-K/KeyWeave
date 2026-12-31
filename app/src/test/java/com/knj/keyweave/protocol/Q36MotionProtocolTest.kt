@@ -122,6 +122,33 @@ class Q36MotionProtocolTest {
         assertArrayEquals(requested, writer.verified.single().payload())
     }
 
+    @Test fun incompatibleSavedFlagsAreRejectedBeforeWritingWhenInputIsReserved() {
+        val saved = byteArrayOf(5, 0x29, 0x17, 7, 10, 0)
+        val writer = ConfigurationSession(isolateRightStick = false, writePayload = saved) {
+            Q36MotionProtocolCodec.requireCompatibleInputFlags(0x29, inputReserved = true)
+        }
+
+        val error = assertThrows(IllegalStateException::class.java, writer.configuration::start)
+        assertTrue(error.message.orEmpty().contains("关闭并保存「接管 Q36 按键」"))
+        assertTrue(writer.commands.isEmpty())
+        assertTrue(writer.verified.isEmpty())
+    }
+
+    @Test fun compatibleSavedFlagsStillWriteAndRequireExactReadbackDuringInputReservation() {
+        val saved = byteArrayOf(5, 0x22, 0x17, 7, 10, 0)
+        val writer = ConfigurationSession(isolateRightStick = false, writePayload = saved) {
+            Q36MotionProtocolCodec.requireCompatibleInputFlags(0x22, inputReserved = true)
+        }
+        writer.configuration.start()
+        assertArrayEquals(byteArrayOf(0x10, 9, 0x3F, *saved), writer.commands.single())
+        writer.completeWrite()
+        writer.reply(saved)
+        assertTrue(writer.verified.isEmpty())
+
+        writer.completeWrite()
+        assertArrayEquals(saved, writer.verified.single().payload())
+    }
+
     @Test fun responseAndWriteFramesKeepPayloadBytes() {
         val payload = byteArrayOf(5, 0, 0x17, 7, 10, 0)
         val response = byteArrayOf(2, 9, 0x49, *payload)
@@ -151,7 +178,11 @@ class Q36MotionProtocolTest {
         assertEquals(updated, ConfigStore.decode(ConfigStore.encode(config)).hidSettings.getValue(device.id).q36Motion)
     }
 
-    private class ConfigurationSession(isolateRightStick: Boolean = true, writePayload: ByteArray? = null) {
+    private class ConfigurationSession(
+        isolateRightStick: Boolean = true,
+        writePayload: ByteArray? = null,
+        validateWrite: () -> Unit = {},
+    ) {
         val commands = mutableListOf<ByteArray>()
         val verified = mutableListOf<Q36MotionSettings>()
         private val completions = ArrayDeque<() -> Unit>()
@@ -161,6 +192,7 @@ class Q36MotionProtocolTest {
             read = { send(Q36MotionProtocolCodec.request, it) },
             write = ::send,
             onVerified = { verified.add(it) },
+            validateWrite = validateWrite,
         )
 
         fun completeWrite() = completions.removeFirst().invoke()

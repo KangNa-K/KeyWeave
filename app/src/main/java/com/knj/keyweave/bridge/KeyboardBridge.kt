@@ -10,7 +10,10 @@ import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
 import com.knj.keyweave.BuildConfig
+import com.knj.keyweave.model.DeviceBattery
+import com.knj.keyweave.model.JoyConBatterySample
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.joyConBattery
 import java.io.Closeable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +167,27 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
 
     fun lease(): IKeyInjection? = remote?.takeIf { it.asBinder().isBinderAlive && state.value == State.READY }
 
+    internal suspend fun readJoyConBattery(device: DeviceIdentity, runtimeId: Int): DeviceBattery? {
+        val bridge = lease() ?: return null
+        val status = withContext(Dispatchers.IO) {
+            runCatching {
+                bridge.readJoyConBatteryStatus(token, device.id, device.name, device.vendorId, device.productId, runtimeId)
+            }.getOrDefault(-1)
+        }
+        return joyConBattery(status)
+    }
+
+    internal suspend fun readJoyConBatterySample(device: DeviceIdentity, runtimeId: Int): JoyConBatterySample? {
+        val bridge = lease() ?: return null
+        val reply = withContext(Dispatchers.IO) {
+            runCatching {
+                bridge.readJoyConBatterySample(token, device.id, device.name, device.vendorId, device.productId, runtimeId)
+            }.getOrNull()
+        } ?: return null
+        if (reply.size != 2 || reply[0] !in 0..255 || lease() !== bridge) return null
+        return JoyConBatterySample(reply[0], reply[1].takeIf { it > 0 })
+    }
+
     private fun permitted(): Boolean = runCatching {
         !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
@@ -208,6 +232,6 @@ class KeyboardBridge(context: Context, private val scope: CoroutineScope) {
 
     private companion object {
         const val PERMISSION_REQUEST = 5101
-        const val BRIDGE_REVISION = 24
+        const val BRIDGE_REVISION = 26
     }
 }

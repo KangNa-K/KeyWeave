@@ -42,4 +42,9 @@ interface IKeyInjection {
     boolean beginMouseDrag(IBinder token, int targetUid, float x, float y, int button) = 24;
     boolean moveMouseDrag(IBinder token, float x, float y) = 25;
     boolean endMouseDrag(IBinder token, boolean cancel) = 26;
+    int readJoyConBatteryStatus(IBinder client, String descriptor, String deviceName,
+                                int vendorId, int productId, int runtimeId) = 27;
+    // Status byte and battery millivolts. Voltage is -1 when unavailable.
+    @nullable int[] readJoyConBatterySample(IBinder client, String descriptor, String deviceName,
+                                           int vendorId, int productId, int runtimeId) = 28;
 }

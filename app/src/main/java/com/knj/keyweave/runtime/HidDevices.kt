@@ -1,14 +1,18 @@
 package com.knj.keyweave.runtime
 
 import android.content.Context
+import android.hardware.BatteryState
 import android.hardware.input.InputManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.InputDevice
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.Transport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 internal class HidDevices(context: Context, private val onLost: (String) -> Unit) {
     data class Entry(val runtimeId: Int, val identity: DeviceIdentity)
@@ -38,13 +42,15 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
     }
 
     fun setExternalDevices(devices: List<DeviceIdentity>) {
+        val connectedIds = devices.mapTo(mutableSetOf()) { it.id }
+        externalRuntimeIds.keys.retainAll(connectedIds)
         setExternalEntries(devices.map { identity ->
             Entry(externalRuntimeId(identity.id), identity)
         })
     }
 
     fun confirm(entry: Entry) {
-        if (needsConfirmation(entry.identity.id)) {
+        if (entry in entries.value && needsConfirmation(entry.identity.id)) {
             val previous = confirmations.value[entry.identity.id]
             confirmations.value += entry.identity.id to entry.runtimeId
             if (previous != null && previous != entry.runtimeId) onLost(connection(previous))
@@ -53,6 +59,14 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
 
     fun permitted(entry: Entry): Boolean = !isAmbiguous(entry.identity.id) ||
         confirmations.value[entry.identity.id] == entry.runtimeId
+
+    fun deviceBattery(entry: Entry): DeviceBattery? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || entry.runtimeId < 0 || !permitted(entry)) return null
+        return runCatching {
+            val device = manager.getInputDevice(entry.runtimeId)?.takeIf { asEntry(it) == entry } ?: return null
+            device.batteryState.toDeviceBattery()
+        }.getOrNull()
+    }
 
     fun needsConfirmation(id: String): Boolean = isAmbiguous(id) && id !in confirmations.value
 
@@ -78,6 +92,21 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
         if (device.isVirtual || !device.isExternal || device.descriptor.isBlank() ||
             !isHidDeviceSource(device.sources)) return null
         return Entry(device.id, DeviceIdentity(device.descriptor, device.name, Transport.HID, device.vendorId, device.productId))
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun BatteryState.toDeviceBattery(): DeviceBattery? {
+        if (!isPresent) return null
+        val capacity = capacity
+        if (!capacity.isFinite() || capacity !in 0f..1f) return null
+        val chargeState = when (status) {
+            BatteryState.STATUS_CHARGING -> DeviceBattery.ChargeState.CHARGING
+            BatteryState.STATUS_DISCHARGING -> DeviceBattery.ChargeState.DISCHARGING
+            BatteryState.STATUS_NOT_CHARGING -> DeviceBattery.ChargeState.NOT_CHARGING
+            BatteryState.STATUS_FULL -> DeviceBattery.ChargeState.FULL
+            else -> null
+        }
+        return DeviceBattery((capacity * 100).roundToInt(), chargeState)
     }
 
     private fun externalRuntimeId(id: String): Int = externalRuntimeIds.getOrPut(id) {

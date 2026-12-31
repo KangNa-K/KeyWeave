@@ -21,6 +21,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.DeviceBattery
+import com.knj.keyweave.model.BluetoothBatteryLevel
 import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.JoyConDirections
 import com.knj.keyweave.model.MappingConfig
@@ -53,6 +55,7 @@ internal class JoyCon2BleManager(
     private val onDevicesChanged: (List<DeviceIdentity>) -> Unit,
     private val onButton: (DeviceIdentity, InputControl.Key, Boolean) -> Unit,
     private val onStatus: (String, String?) -> Unit,
+    private val onBattery: (String, DeviceBattery?) -> Unit,
 ) : Closeable, JoyCon2RumbleOutput {
     private val appContext = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
@@ -106,6 +109,10 @@ internal class JoyCon2BleManager(
 
     fun recheckIdleOnWake() {
         handler.post { sessions.values.toList().forEach { it.recheckIdleOnWake() } }
+    }
+
+    fun refreshBatteries() {
+        handler.post { sessions.values.toList().forEach { it.readBattery() } }
     }
 
     override fun close() {
@@ -276,6 +283,8 @@ internal class JoyCon2BleManager(
         private var commandResponseCharacteristic: BluetoothGattCharacteristic? = null
         private var writeCharacteristic: BluetoothGattCharacteristic? = null
         private var rumbleCharacteristic: BluetoothGattCharacteristic? = null
+        private var batteryCharacteristic: BluetoothGattCharacteristic? = null
+        private var batteryReadOutstanding = false
         private var rumbleWriteType: Int? = null
         private var rumbleWriteInFlight = false
         private var pendingRumble: Pair<Int, Int>? = null
@@ -283,6 +292,14 @@ internal class JoyCon2BleManager(
         private var initCommands: List<ByteArray> = emptyList()
         private var initStep = 0
         private var intentionalSleep = false
+        private var closing = false
+        private val stalledBatteryRead = Runnable {
+            checkIdle(waitForBattery = false)
+            if (!closing && batteryReadOutstanding && pendingRumble != null) {
+                finishClose("Joy-Con 2 电量读取未完成，蓝牙已断开 · 长按 SYNC 回连")
+            }
+        }
+        private val stalledRumbleStop = Runnable { disconnectGatt() }
         var sleepCommandAccepted = false
         private var idleJob: Job? = null
         private var rumbleJob: Job? = null
@@ -309,6 +326,7 @@ internal class JoyCon2BleManager(
                         finishClose(if (intentionalSleep) null else "Joy-Con 2 蓝牙连接已断开")
                         return@post
                     }
+                    if (closing) return@post
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                             val requested = runCatching { source.requestMtu(247) }.getOrDefault(false)
@@ -320,7 +338,7 @@ internal class JoyCon2BleManager(
 
             override fun onMtuChanged(source: BluetoothGatt, mtu: Int, status: Int) {
                 handler.post {
-                    if (source !== gatt || closed) return@post
+                    if (source !== gatt || closed || closing) return@post
                     if (status != BluetoothGatt.GATT_SUCCESS || mtu < MIN_INPUT_MTU) {
                         finishClose("Joy-Con 2 BLE MTU 不足，无法接收完整输入报告")
                         return@post
@@ -332,7 +350,7 @@ internal class JoyCon2BleManager(
 
             override fun onServicesDiscovered(source: BluetoothGatt, status: Int) {
                 handler.post {
-                    if (source !== gatt || closed) return@post
+                    if (source !== gatt || closed || closing) return@post
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         finishClose("Joy-Con 2 服务发现失败（$status）")
                         return@post
@@ -343,7 +361,7 @@ internal class JoyCon2BleManager(
 
             override fun onDescriptorWrite(source: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
                 handler.post {
-                    if (source !== gatt || closed) return@post
+                    if (source !== gatt || closed || closing) return@post
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         finishClose("Joy-Con 2 输入订阅失败（$status）")
                         return@post
@@ -366,16 +384,61 @@ internal class JoyCon2BleManager(
                 handler.post {
                     if (source !== gatt || characteristic !== rumbleCharacteristic || closed) return@post
                     rumbleWriteInFlight = false
-                    if (status != BluetoothGatt.GATT_SUCCESS) {
-                        pendingRumble = null
+                    val next = pendingRumble
+                    pendingRumble = null
+                    if (closing) {
+                        if (handler.hasCallbacks(stalledRumbleStop) &&
+                            (next == null || !writeRumble(0, 0))
+                        ) sendSleepAndDisconnect()
                         return@post
                     }
-                    val next = pendingRumble ?: return@post
-                    pendingRumble = null
-                    writeRumble(next.first, next.second)
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        return@post
+                    }
+                    if (next != null) writeRumble(next.first, next.second)
                 }
             }
 
+            override fun onCharacteristicRead(
+                source: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+                status: Int,
+            ) {
+                handler.post {
+                    if (source !== gatt || characteristic !== batteryCharacteristic ||
+                        !batteryReadOutstanding || closed || closing
+                    ) return@post
+                    batteryReadOutstanding = false
+                    onBattery(identity.id, if (status == BluetoothGatt.GATT_SUCCESS) {
+                        BluetoothBatteryLevel.parse(value)
+                    } else null)
+                    if (handler.hasCallbacks(stalledBatteryRead)) {
+                        handler.removeCallbacks(stalledBatteryRead)
+                        checkIdle()
+                    }
+                    if (closing) return@post
+                    val pending = pendingRumble
+                    if (pending != null) {
+                        pendingRumble = null
+                        writeRumble(pending.first, pending.second)
+                    }
+                }
+            }
+
+            @Deprecated("Android 12 and earlier")
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicRead(
+                source: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int,
+            ) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    onCharacteristicRead(source, characteristic, characteristic.value?.copyOf() ?: byteArrayOf(), status)
+                }
+            }
+
+            @Deprecated("Android 12 and earlier")
             @Suppress("DEPRECATION")
             override fun onCharacteristicChanged(
                 source: BluetoothGatt,
@@ -420,39 +483,48 @@ internal class JoyCon2BleManager(
         }
 
         @SuppressLint("MissingPermission")
-        fun close(intentional: Boolean) {
-            if (closed) return
+        fun close(intentional: Boolean, waitForBattery: Boolean = true) {
+            if (closed || closing) return
+            if (intentional && waitForBattery && batteryReadOutstanding) {
+                scheduleBatteryRecovery()
+                return
+            }
+            closing = true
+            handler.removeCallbacks(stalledBatteryRead)
             intentionalSleep = intentional
             sleepCommandAccepted = false
             idleJob?.cancel()
-            stopRumble()
+            rumbleJob?.cancel()
+            rumbleJob = null
+            pendingRumble = null
+            when {
+                batteryReadOutstanding -> disconnectGatt()
+                hasRumble && ready && writeRumble(0, 0) ->
+                    handler.postDelayed(stalledRumbleStop, GATT_CLOSE_TIMEOUT_MS)
+                else -> sendSleepAndDisconnect()
+            }
+        }
+
+        private fun sendSleepAndDisconnect() {
+            handler.removeCallbacks(stalledRumbleStop)
             val source = gatt
-            if (source == null) {
-                ready = false
-                finishClose(null)
-                return
-            }
-            val disconnect = Runnable {
-                if (!closed) {
-                    ready = false
-                    runCatching { source.disconnect() }
-                    handler.postDelayed({ finishClose(null) }, GATT_CLOSE_TIMEOUT_MS)
-                }
-            }
-            val sendSleepAndDisconnect = Runnable {
-                if (closed || source !== gatt) return@Runnable
-                if (intentionalSleep) {
-                    sleepCommandAccepted = writeSleepCommand(source)
-                    handler.postDelayed(disconnect, SLEEP_COMMAND_FLUSH_DELAY_MS)
-                } else disconnect.run()
-            }
-            if (hasRumble && ready) {
-                handler.postDelayed(sendSleepAndDisconnect, RUMBLE_STOP_FLUSH_DELAY_MS)
-            } else sendSleepAndDisconnect.run()
+            if (intentionalSleep && source != null) {
+                sleepCommandAccepted = writeSleepCommand(source)
+                handler.postDelayed(::disconnectGatt, SLEEP_COMMAND_FLUSH_DELAY_MS)
+            } else disconnectGatt()
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun disconnectGatt() {
+            if (closed) return
+            ready = false
+            val source = gatt ?: return finishClose(null)
+            runCatching { source.disconnect() }
+            handler.postDelayed({ finishClose(null) }, GATT_CLOSE_TIMEOUT_MS)
         }
 
         fun pulse(lowAmplitudeCode: Int, highAmplitudeCode: Int, durationMs: Int) {
-            if (!ready || closed || !hasRumble) return
+            if (!ready || closed || closing || !hasRumble) return
             stopRumble()
             val startedAt = SystemClock.elapsedRealtime()
             rumbleJob = scope.launch {
@@ -467,13 +539,13 @@ internal class JoyCon2BleManager(
         fun stopRumble() {
             rumbleJob?.cancel()
             rumbleJob = null
-            if (ready && !closed) writeRumble(0, 0)
+            if (ready && !closed && !closing) writeRumble(0, 0)
         }
 
         fun scheduleIdleCheck() {
             idleJob?.cancel()
             val settings = config.value.hidSettings[identity.id]?.joyConSleep
-            if (!ready || closed || settings?.enabled != true) return
+            if (!ready || closed || closing || settings?.enabled != true) return
             val timeout = settings.idleMinutes * 60_000L
             val remaining = (timeout - (SystemClock.elapsedRealtime() - lastActivityAt)).coerceAtLeast(1_000L)
             idleJob = scope.launch {
@@ -486,9 +558,9 @@ internal class JoyCon2BleManager(
             checkIdle()
         }
 
-        private fun checkIdle() {
+        private fun checkIdle(waitForBattery: Boolean = true) {
             val settings = config.value.hidSettings[identity.id]?.joyConSleep
-            if (!ready || closed || settings?.enabled != true) return
+            if (!ready || closed || closing || settings?.enabled != true) return
             if (activeButtons || activeStick) {
                 lastActivityAt = SystemClock.elapsedRealtime()
                 scheduleIdleCheck()
@@ -496,12 +568,12 @@ internal class JoyCon2BleManager(
             }
             val timeout = settings.idleMinutes * 60_000L
             if (SystemClock.elapsedRealtime() - lastActivityAt >= timeout) {
-                close(intentional = true)
+                close(intentional = true, waitForBattery = waitForBattery)
             } else scheduleIdleCheck()
         }
 
         private fun receive(value: ByteArray) {
-            if (closed) return
+            if (closed || closing) return
             val report = JoyCon2ProtocolCodec.parseInputReport(value) ?: return
             val buttons = JoyCon2ProtocolCodec.buttonsForSide(side, report.buttons)
             val now = SystemClock.elapsedRealtime()
@@ -562,6 +634,9 @@ internal class JoyCon2BleManager(
                     else -> null
                 }
             }
+            batteryCharacteristic = source.getService(UUID.fromString(BluetoothBatteryLevel.SERVICE_UUID))
+                ?.getCharacteristic(UUID.fromString(BluetoothBatteryLevel.LEVEL_UUID))
+                ?.takeIf { it.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0 }
             val notify = notifyCharacteristic
             val response = commandResponseCharacteristic
             val write = writeCharacteristic
@@ -613,7 +688,7 @@ internal class JoyCon2BleManager(
                 return
             }
             initStep++
-            handler.postDelayed({ if (!closed && source === gatt) writeNextInit(source) }, INIT_COMMAND_DELAY_MS)
+            handler.postDelayed({ if (!closed && !closing && source === gatt) writeNextInit(source) }, INIT_COMMAND_DELAY_MS)
         }
 
         @SuppressLint("MissingPermission")
@@ -622,6 +697,11 @@ internal class JoyCon2BleManager(
             val characteristic = rumbleCharacteristic ?: return false
             val writeType = rumbleWriteType ?: return false
             if (!ready || closed || !hasRumble) return false
+            if (batteryReadOutstanding) {
+                pendingRumble = lowAmplitudeCode to highAmplitudeCode
+                scheduleBatteryRecovery()
+                return true
+            }
             val cap = JoyCon2ProtocolCodec.HD_RUMBLE_CAP
             val packet = JoyCon2ProtocolCodec.encodeHdRumble(
                 counter = rumbleCounter,
@@ -653,6 +733,32 @@ internal class JoyCon2BleManager(
                 rumbleWriteInFlight = true
             }
             return accepted
+        }
+
+        @SuppressLint("MissingPermission")
+        fun readBattery(attempt: Int = 0) {
+            if (!ready || closed || closing || batteryReadOutstanding) return
+            val source = gatt ?: return
+            val characteristic = batteryCharacteristic
+            if (characteristic == null) {
+                onBattery(identity.id, null)
+                return
+            }
+            if (rumbleWriteInFlight) {
+                if (attempt < 10) handler.postDelayed({ readBattery(attempt + 1) }, 100L)
+                else onBattery(identity.id, null)
+                return
+            }
+            batteryReadOutstanding = runCatching { source.readCharacteristic(characteristic) }.getOrDefault(false)
+            if (!batteryReadOutstanding) {
+                onBattery(identity.id, null)
+            }
+        }
+
+        private fun scheduleBatteryRecovery() {
+            if (!handler.hasCallbacks(stalledBatteryRead)) {
+                handler.postDelayed(stalledBatteryRead, BATTERY_GATT_RECOVERY_MS)
+            }
         }
 
         @SuppressLint("MissingPermission")
@@ -692,8 +798,11 @@ internal class JoyCon2BleManager(
             connectionTimeout = null
             idleJob?.cancel()
             rumbleJob?.cancel()
+            handler.removeCallbacks(stalledBatteryRead)
+            handler.removeCallbacks(stalledRumbleStop)
             pendingRumble = null
             rumbleWriteInFlight = false
+            batteryReadOutstanding = false
             val source = gatt
             gatt = null
             if (source != null) {
@@ -718,7 +827,7 @@ internal class JoyCon2BleManager(
         const val CONNECTION_TIMEOUT_MS = 20_000L
         const val INIT_COMMAND_DELAY_MS = 500L
         const val RUMBLE_CADENCE_MS = 12L
-        const val RUMBLE_STOP_FLUSH_DELAY_MS = 60L
+        const val BATTERY_GATT_RECOVERY_MS = 10_000L
         const val SLEEP_COMMAND_FLUSH_DELAY_MS = 60L
         const val MAX_CONTROLLERS = 2
         const val MAX_PULSE_AGE_MS = 32L

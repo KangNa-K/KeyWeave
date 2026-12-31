@@ -176,7 +176,12 @@ class MainActivity : ComponentActivity(), UiHost {
             }
         }
         val hidDevices = combine(runtime.hid.entries, runtime.hid.confirmedDevices) { hid, _ ->
-            hid.map { entry -> UiDevice(entry.identity, needsConfirmation = runtime.hid.needsConfirmation(entry.identity.id)) }
+            hid.map { entry ->
+                val needsConfirmation = runtime.hid.needsConfirmation(entry.identity.id)
+                val confirmed = runtime.hid.confirmedDevices.value[entry.identity.id]
+                UiDevice(entry.identity, needsConfirmation = needsConfirmation,
+                    runtimeId = (confirmed ?: entry.runtimeId).takeUnless { needsConfirmation })
+            }
                 .distinctBy { it.identity.id }
         }
         val status = combine(store.config, runtime.focus, accessibilityStatus, runtime.bridge.state, runtime.tourBox.status) {
@@ -221,6 +226,7 @@ class MainActivity : ComponentActivity(), UiHost {
                 .combine(runtime.recentHidPress) { state, signal -> state.copy(recentHidPress = signal) }
                 .combine(runtime.joyConFeedback.status) { state, status -> state.copy(joyConRumbleStatus = status) }
                 .combine(runtime.joyConSleepStatus) { state, status -> state.copy(joyConSleepStatus = status) }
+                .combine(runtime.deviceBatteries) { state, batteries -> state.copy(deviceBatteries = batteries) }
                 .collect { mutableState.value = it }
         }
     }
@@ -243,6 +249,10 @@ class MainActivity : ComponentActivity(), UiHost {
         runtime.joyConFeedback.test(device, settings, repeat)
 
     override fun cancelJoyConRumbleTest(device: DeviceIdentity) = runtime.joyConFeedback.cancelTest(device)
+
+    override fun refreshDeviceBatteries() = runtime.refreshDeviceBatteries()
+
+    override suspend fun readJoyConBatterySample(device: DeviceIdentity) = runtime.readJoyConBatterySample(device)
 
     override fun observeHid(device: DeviceIdentity, source: String, update: (String) -> Unit): java.io.Closeable {
         check(runtime.hid.entries.value.singleOrNull { it.identity == device } != null) { "请仅连接一台相同标识的设备" }

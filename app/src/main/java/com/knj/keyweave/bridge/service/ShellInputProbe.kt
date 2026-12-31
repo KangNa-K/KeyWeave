@@ -30,7 +30,7 @@ internal fun sysfsClassTarget(node: File): String? {
     }
 }
 
-private fun inputEventLinks(): Map<String, String> {
+internal fun inputEventLinks(): Map<String, String> {
     val events = File("/sys/class/input").listFiles() ?: return emptyMap()
     return buildMap {
         for (event in events) {

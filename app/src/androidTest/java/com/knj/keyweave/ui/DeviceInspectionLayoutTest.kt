@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.knj.keyweave.model.CustomDeviceTemplate
 import com.knj.keyweave.model.DeviceIdentity
+import com.knj.keyweave.model.DeviceBattery
 import com.knj.keyweave.model.InputControl
 import com.knj.keyweave.model.MappingConfig
 import com.knj.keyweave.model.OutputAction
@@ -61,6 +62,7 @@ internal class DeviceInspectionLayoutTest(
         val config = MappingConfig(profiles = listOf(profile), customDevices = listOfNotNull(template))
         val state = UiState(config, devices = listOf(UiDevice(device)), devicesLoaded = true,
             accessibility = AccessibilityStatus.CONNECTED, keyboardReady = true,
+            deviceBatteries = mapOf(device.id to DeviceBattery(64, DeviceBattery.ChargeState.CHARGING)),
             hidSignal = if (pad == null) UiHidSignal(device.id, InputControl.Key(29, 30), true, false) else null)
         var learnRequests = 0
         try {
@@ -133,6 +135,11 @@ internal class DeviceInspectionLayoutTest(
             context.openFileOutput("inspection-$name.png", 0).use {
                 compose.onNodeWithTag("inspectionPage").captureToImage().asAndroidBitmap()
                     .compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            if (name == "q36-normal") {
+                compose.onNodeWithTag("deviceBattery/${device.id}").performScrollTo()
+                    .assertTextEquals("设备电量 · 64% · 充电中")
+                    .assertIsDisplayed()
             }
         } finally {
             if (rotationKey != null) {
