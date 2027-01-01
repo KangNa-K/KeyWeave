@@ -1,8 +1,8 @@
 {
-  "versionCode": 82,
-  "versionName": "1.9.18",
-  "sha256": "68be590b5ad87c54bcc8e95ceb0b28b89770882e98b278b06d55c40aa7fe8e41",
-  "size": 2622275,
-  "notes": "# KeyWeave 1.9.18\n\n- 修复 8BitDo Micro 在 D 档和 K 档连接后，Android 偶尔返回无效 HID 电量值导致界面反复显示电量不可读的问题。\n- 保存最近 24 小时内的有效电量，重连或系统暂时无法读取时继续显示最近一次读数并标注“约”。\n- 移除设备会拒绝的 HID 主动取报告请求，避免无效轮询影响连接状态。\n- 从未提供有效电量的 Micro 显示“设备未提供”。\n\n## 完整对应源码\n\n本版本源码随 `v1.9.18` 标签提供，按 GPL-3.0-or-later 许可发布。\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave/releases/assets/982454745"
+  "versionCode": 83,
+  "versionName": "1.9.19",
+  "sha256": "b0953b00c3234464edab0769429d5bbcec88f4ebb45ca0b46681e55b928f1c9f",
+  "size": 2622319,
+  "notes": "# KeyWeave 1.9.19\n\n- 修复软件内“检查更新”提示请求失败的问题。\n- 更新清单和 APK 已迁移到 `KangNa-K/KeyWeave`，保留旧发布地址的兼容校验，确保 1.9.18 可以完成本次升级。\n- 更新来源显示改为当前仓库地址。\n\n## 完整对应源码\n\n本版本源码随 `v1.9.19` 标签提供，按 GPL-3.0-or-later 许可发布。\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/982754379"
 }
