@@ -20,13 +20,15 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
     private val manager = context.getSystemService(InputManager::class.java)
     private val mutableEntries = MutableStateFlow<List<Entry>>(emptyList())
     val entries = mutableEntries.asStateFlow()
+    private val mutableBatteryRefreshSignal = MutableStateFlow(0L)
+    val batteryRefreshSignal = mutableBatteryRefreshSignal.asStateFlow()
     private var externalEntries: List<Entry> = emptyList()
     private val confirmations = MutableStateFlow<Map<String, Int>>(emptyMap())
     val confirmedDevices = confirmations.asStateFlow()
     private val listener = object : InputManager.InputDeviceListener {
-        override fun onInputDeviceAdded(deviceId: Int) = refresh()
-        override fun onInputDeviceRemoved(deviceId: Int) = refresh()
-        override fun onInputDeviceChanged(deviceId: Int) = refresh()
+        override fun onInputDeviceAdded(deviceId: Int) = refreshAndSignalBatteryChange()
+        override fun onInputDeviceRemoved(deviceId: Int) = refreshAndSignalBatteryChange()
+        override fun onInputDeviceChanged(deviceId: Int) = refreshAndSignalBatteryChange()
     }
 
     init {
@@ -39,7 +41,7 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
 
     fun setExternalEntries(next: List<Entry>) {
         externalEntries = next.distinctBy { it.identity.id }
-        refresh()
+        refreshAndSignalBatteryChange()
     }
 
     fun setExternalDevices(devices: List<DeviceIdentity>) {
@@ -91,25 +93,15 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
         }
     }
 
+    private fun refreshAndSignalBatteryChange() {
+        refresh()
+        mutableBatteryRefreshSignal.value++
+    }
+
     private fun asEntry(device: InputDevice): Entry? {
         if (device.isVirtual || !device.isExternal || device.descriptor.isBlank() ||
             !isHidDeviceSource(device.sources)) return null
         return Entry(device.id, DeviceIdentity(device.descriptor, device.name, Transport.HID, device.vendorId, device.productId))
-    }
-
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
-    private fun BatteryState.toDeviceBattery(): DeviceBattery? {
-        if (!isPresent) return null
-        val capacity = capacity
-        if (!capacity.isFinite() || capacity !in 0f..1f) return null
-        val chargeState = when (status) {
-            BatteryState.STATUS_CHARGING -> DeviceBattery.ChargeState.CHARGING
-            BatteryState.STATUS_DISCHARGING -> DeviceBattery.ChargeState.DISCHARGING
-            BatteryState.STATUS_NOT_CHARGING -> DeviceBattery.ChargeState.NOT_CHARGING
-            BatteryState.STATUS_FULL -> DeviceBattery.ChargeState.FULL
-            else -> null
-        }
-        return DeviceBattery((capacity * 100).roundToInt(), chargeState)
     }
 
     private fun externalRuntimeId(id: String): Int = externalRuntimeIds.getOrPut(id) {
@@ -122,6 +114,24 @@ internal class HidDevices(context: Context, private val onLost: (String) -> Unit
 
     private val externalRuntimeIds = mutableMapOf<String, Int>()
     private var nextExternalRuntimeId = -1
+
+}
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+internal fun BatteryState.toDeviceBattery(): DeviceBattery? {
+    // Android can expose a synthesized HID battery with isPresent=true while
+    // capacity is -0.01 when the device has no readable Battery Strength field.
+    if (!isPresent) return null
+    val capacity = capacity
+    if (!capacity.isFinite() || capacity !in 0f..1f) return null
+    val chargeState = when (status) {
+        BatteryState.STATUS_CHARGING -> DeviceBattery.ChargeState.CHARGING
+        BatteryState.STATUS_DISCHARGING -> DeviceBattery.ChargeState.DISCHARGING
+        BatteryState.STATUS_NOT_CHARGING -> DeviceBattery.ChargeState.NOT_CHARGING
+        BatteryState.STATUS_FULL -> DeviceBattery.ChargeState.FULL
+        else -> null
+    }
+    return DeviceBattery((capacity * 100).roundToInt(), chargeState)
 }
 
 internal fun isAmbiguousHidIdentity(entries: List<HidDevices.Entry>, id: String): Boolean {

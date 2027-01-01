@@ -1,7 +1,10 @@
 package com.knj.keyweave.runtime
 
+import android.hardware.BatteryState
 import com.knj.keyweave.model.DeviceIdentity
 import com.knj.keyweave.model.Transport
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,5 +24,23 @@ internal class HidDevicesTest {
         val second = HidDevices.Entry(11, DeviceIdentity(descriptor, "Generic HID", Transport.HID, 0x1234, 0x0002))
 
         assertTrue(isAmbiguousHidIdentity(listOf(first, second), descriptor))
+    }
+
+    @Test fun invalidAndroidBatteryCapacityIsIgnored() {
+        val state = batteryState(present = true, capacity = -0.01f)
+
+        assertNull(state.toDeviceBattery())
+    }
+
+    @Test fun validAndroidBatteryCapacityIsConvertedToPercent() {
+        val state = batteryState(present = true, capacity = 0.36f)
+
+        assertEquals(36, state.toDeviceBattery()?.percent)
+    }
+
+    private fun batteryState(present: Boolean, capacity: Float) = object : BatteryState() {
+        override fun isPresent() = present
+        override fun getCapacity() = capacity
+        override fun getStatus() = BatteryState.STATUS_DISCHARGING
     }
 }

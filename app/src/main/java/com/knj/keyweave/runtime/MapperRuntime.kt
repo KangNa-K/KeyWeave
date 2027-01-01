@@ -120,6 +120,7 @@ import kotlin.coroutines.resume
 
 internal class MapperRuntime(context: Context, private val store: ConfigStore, private val scope: CoroutineScope) {
     private val ownPackage = context.packageName
+    private val batteryCache = context.getSharedPreferences("device_battery_cache", Context.MODE_PRIVATE)
     private val router = RuleRouter()
     private val pockRef = PockRefLink(context) {
         if (overlayMenu) closeMenu()
@@ -396,6 +397,10 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
 
     fun refreshDeviceBatteries() {
         hid.entries.value.filter(hid::permitted).forEach { entry ->
+            if (entry.identity.isMicro) {
+                hid.deviceBattery(entry)?.let { updateHidBattery(entry, it) } ?: restoreCachedMicroBattery(entry)
+                return@forEach
+            }
             val battery = hid.deviceBattery(entry)
             when {
                 battery != null -> {
@@ -448,7 +453,33 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
     private fun updateHidBattery(entry: HidDevices.Entry, battery: DeviceBattery?) {
         if (battery == null || entry !in hid.entries.value || !hid.permitted(entry)) return
         hidBatteries[entry] = battery
+        if (entry.identity.isMicro) cacheMicroBattery(entry.identity.id, battery)
         publishDeviceBatteries()
+    }
+
+    private fun restoreCachedMicroBattery(entry: HidDevices.Entry) {
+        if (entry in hidBatteries) return
+        val timestamp = batteryCache.getLong("${entry.identity.id}:timestamp", 0L)
+        if (timestamp == 0L || System.currentTimeMillis() - timestamp > MICRO_BATTERY_CACHE_MAX_AGE_MS) return
+        val percent = batteryCache.getInt("${entry.identity.id}:percent", -1)
+        if (percent !in 0..100) return
+        val chargeState = batteryCache.getString("${entry.identity.id}:chargeState", null)
+            ?.let { runCatching { DeviceBattery.ChargeState.valueOf(it) }.getOrNull() }
+        hidBatteries[entry] = DeviceBattery(percent, chargeState, approximate = true)
+        publishDeviceBatteries()
+    }
+
+    private fun cacheMicroBattery(id: String, battery: DeviceBattery) {
+        val percent = battery.percent ?: return
+        batteryCache.edit()
+            .putInt("$id:percent", percent)
+            .putString("$id:chargeState", battery.chargeState?.name)
+            .putLong("$id:timestamp", System.currentTimeMillis())
+            .apply()
+    }
+
+    private companion object {
+        const val MICRO_BATTERY_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1_000L
     }
 
     private fun publishDeviceBatteries() {
@@ -528,6 +559,7 @@ internal class MapperRuntime(context: Context, private val store: ConfigStore, p
             refreshUsbButtons()
         } }
         scope.launch { hid.entries.collect { refreshPlanBar() } }
+        scope.launch { hid.batteryRefreshSignal.collect { refreshDeviceBatteries() } }
         scope.launch { hid.confirmedDevices.collect { refreshPlanBar() } }
         scope.launch { tourBox.status.collect { refreshStylus() } }
         scope.launch {

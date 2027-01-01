@@ -435,7 +435,10 @@ private fun DeviceGroup(
                         Text(device.transport.label(), style = MaterialTheme.typography.bodySmall)
                         if (showBattery) {
                             val battery = batteries[device.id]
-                            Text("电量 ${battery.batteryLabel(estimateJoyConPercent = true)}",
+                            Text("电量 ${battery.batteryLabel(
+                                estimateJoyConPercent = true,
+                                unavailableLabel = if (device.isMicro) "设备未提供" else "暂不可读",
+                            )}",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -446,8 +449,11 @@ private fun DeviceGroup(
     }
 }
 
-internal fun DeviceBattery?.batteryLabel(estimateJoyConPercent: Boolean = false): String {
-    val battery = this ?: return "暂不可读"
+internal fun DeviceBattery?.batteryLabel(
+    estimateJoyConPercent: Boolean = false,
+    unavailableLabel: String = "暂不可读",
+): String {
+    val battery = this ?: return unavailableLabel
     val charge = when (battery.chargeState) {
         DeviceBattery.ChargeState.CHARGING -> " · 充电中"
         DeviceBattery.ChargeState.DISCHARGING -> " · 放电中"
