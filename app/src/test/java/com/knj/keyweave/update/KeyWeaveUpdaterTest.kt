@@ -11,7 +11,7 @@ class KeyWeaveUpdaterTest {
     private val bytes = "verified APK content".toByteArray()
     private val manifest = UpdateManifest(
         20, "1.0.0",
-        "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/123",
+        "https://api.github.com/repos/KangNa-K/KeyWeave/releases/assets/123",
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) },
         bytes.size.toLong(), "应用内更新",
     )
@@ -38,15 +38,23 @@ class KeyWeaveUpdaterTest {
 
     @Test fun requestsMainBranchWithCacheBustingTimestamp() {
         assertEquals(
-            "https://api.github.com/repos/KangNa-K/KeyWeave-updates/contents/update/version.json?ref=main&check=123",
+            "https://api.github.com/repos/KangNa-K/KeyWeave/contents/update/version.json?ref=main&check=123",
             KeyWeaveUpdater.manifestRequestUrl(123),
         )
+    }
+
+    @Test fun acceptsLegacyAssetUrlDuringRepositoryMigration() {
+        val legacy = manifest.copy(
+            apkUrl = "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/123",
+        )
+
+        KeyWeaveUpdater.validate(legacy)
     }
 
     @Test fun rejectsUntrustedUrlsAndInvalidIntegrityMetadata() {
         listOf(
             manifest.copy(apkUrl = manifest.apkUrl.replace("https:", "http:")),
-            manifest.copy(apkUrl = manifest.apkUrl.replace("KeyWeave-updates", "other")),
+            manifest.copy(apkUrl = manifest.apkUrl.replace("KeyWeave", "other")),
             manifest.copy(apkUrl = manifest.apkUrl + "?download=1"),
             manifest.copy(apkUrl = manifest.apkUrl.replace("/123", "/../123")),
             manifest.copy(sha256 = "bad"),

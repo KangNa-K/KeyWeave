@@ -48,9 +48,9 @@ TourBox 工作台键位总览中的「拖拽」可配置按住实体键并转动
 
 在「设置与更新 → 诊断与更新」查看当前版本、手动检查更新、下载并安装。应用进入前台时自动检查，成功检查后六小时内不重复请求；更新提示可延后一天。下载需要用户主动点击，完成后校验大小、SHA-256、包名、版本与当前签名，再打开 Android 系统安装确认页。首次安装更新时，系统可能要求允许 KeyWeave 安装未知应用，授权返回后继续安装。
 
-发布仓库 `KangNa-K/KeyWeave-updates` 同时提供签名 APK、发布说明、应用内更新清单及对应源码。应用通过 GitHub Contents API 匿名读取 `main` 分支的 `update/version.json` 并解码 Base64 内容，安装包通过同一仓库的 GitHub Release asset API 下载，无需登录 GitHub。网络异常时可手动重试检查。
+发布仓库 `KangNa-K/KeyWeave` 同时提供签名 APK、发布说明、应用内更新清单及对应源码。应用通过 GitHub Contents API 匿名读取 `main` 分支的 `update/version.json` 并解码 Base64 内容，安装包通过同一仓库的 GitHub Release asset API 下载，无需登录 GitHub。网络异常时可手动重试检查。
 
-后续发布必须提高 `versionCode` 并沿用签名，先上传并验证公开 APK，再更新清单。清单字段为 `versionCode`、`versionName`、`apkUrl`（`https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/<asset-id>`）、`sha256`、`size`（字节）、`notes`。不得把签名密钥或混淆映射上传到该公共仓库。首次迁移请从旧版导出配置，再在 KeyWeave 中手动导入。
+后续发布必须提高 `versionCode` 并沿用签名，先上传并验证公开 APK，再更新清单。清单字段为 `versionCode`、`versionName`、`apkUrl`（`https://api.github.com/repos/KangNa-K/KeyWeave/releases/assets/<asset-id>`）、`sha256`、`size`（字节）、`notes`。不得把签名密钥或混淆映射上传到该公共仓库。首次迁移请从旧版导出配置，再在 KeyWeave 中手动导入。
 
 ## 开源许可与参与
 

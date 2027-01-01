@@ -45,7 +45,7 @@ internal fun UpdatePanel(controller: AppUpdateController) {
         if (manifest != null) {
             Text("新版本 ${manifest.versionName}（${manifest.versionCode}）",
                 style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            SupportingText("更新来源：GitHub · KangNa-K/KeyWeave-updates")
+            SupportingText("更新来源：GitHub · KangNa-K/KeyWeave")
             if (manifest.notes.isNotBlank()) SupportingText(manifest.notes)
         }
         if (state.downloading) {
@@ -90,7 +90,7 @@ internal fun UpdateNotice(state: AppUpdateState, onLater: () -> Unit, onUpdate: 
                         Text("KeyWeave ${manifest.versionName}（${manifest.versionCode}）", style = MaterialTheme.typography.titleMedium)
                         SupportingText("当前版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
                         if (manifest.notes.isNotBlank()) Text(manifest.notes)
-                        SupportingText("更新来源：GitHub · KangNa-K/KeyWeave-updates")
+                        SupportingText("更新来源：GitHub · KangNa-K/KeyWeave")
                         if (compact) UpdateStatus(state)
                     }
                     if (!compact) UpdateStatus(state)

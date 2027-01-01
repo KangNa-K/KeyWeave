@@ -20,8 +20,10 @@ import com.google.gson.JsonParser
 import kotlin.coroutines.coroutineContext
 
 internal const val MANIFEST_URL =
-    "https://api.github.com/repos/KangNa-K/KeyWeave-updates/contents/update/version.json"
+    "https://api.github.com/repos/KangNa-K/KeyWeave/contents/update/version.json"
 private const val ASSET_PREFIX =
+    "https://api.github.com/repos/KangNa-K/KeyWeave/releases/assets/"
+private const val LEGACY_ASSET_PREFIX =
     "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/"
 private const val MAX_APK_SIZE = 250L * 1024 * 1024
 
@@ -54,8 +56,10 @@ internal object KeyWeaveUpdater {
     fun validate(manifest: UpdateManifest) {
         require(manifest.versionCode > 0 && manifest.versionName.isNotBlank())
         require(manifest.size in 1..MAX_APK_SIZE)
-        require(manifest.apkUrl.startsWith(ASSET_PREFIX) &&
-            manifest.apkUrl.removePrefix(ASSET_PREFIX).matches(Regex("[0-9]+")))
+        require(listOf(ASSET_PREFIX, LEGACY_ASSET_PREFIX).any { prefix ->
+            manifest.apkUrl.startsWith(prefix) &&
+                manifest.apkUrl.removePrefix(prefix).matches(Regex("[0-9]+"))
+        })
         require(manifest.sha256.matches(Regex("[a-fA-F0-9]{64}")))
     }
 
