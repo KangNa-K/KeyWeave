@@ -1,8 +1,8 @@
 {
-  "versionCode": 83,
-  "versionName": "1.9.19",
-  "sha256": "b0953b00c3234464edab0769429d5bbcec88f4ebb45ca0b46681e55b928f1c9f",
-  "size": 2622319,
-  "notes": "# KeyWeave 1.9.19\n\n- 修复软件内“检查更新”提示请求失败的问题。\n- 更新清单和 APK 已迁移到 `KangNa-K/KeyWeave`，保留旧发布地址的兼容校验，确保 1.9.18 可以完成本次升级。\n- 更新来源显示改为当前仓库地址。\n\n## 完整对应源码\n\n本版本源码随 `v1.9.19` 标签提供，按 GPL-3.0-or-later 许可发布。\n",
-  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave-updates/releases/assets/982754379"
+  "versionCode": 84,
+  "versionName": "1.9.20",
+  "sha256": "0fb489231757ba491e32fb16bca4ef56493846a465eb8d34f194a124c9403146",
+  "size": 2621215,
+  "notes": "# KeyWeave 1.9.20\n\n- 映射工作台将电量状态移到设备名前的指示灯。绿、橙、红分别表示正常、低电和极低电量，充电时在圆点内显示闪电。\n- Joy-Con、Q36 Pro、TourBox、8BitDo Micro 和其他 HID 设备共用这套显示规则。左右 Joy-Con 独立显示，下拉菜单和「所有设备」保留各设备的完整读数。\n\n## 完整对应源码\n\n本版本源码随 `v1.9.20` 标签提供，按 GPL-3.0-or-later 许可发布。\n",
+  "apkUrl": "https://api.github.com/repos/KangNa-K/KeyWeave/releases/assets/987625914"
 }
