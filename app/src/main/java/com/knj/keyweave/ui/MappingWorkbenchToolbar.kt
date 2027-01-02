@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -28,10 +29,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Battery0Bar
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Public
@@ -56,14 +56,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -71,7 +70,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.constrainWidth
 import com.knj.keyweave.model.DeviceBattery
@@ -242,11 +240,16 @@ internal fun WorkbenchPicker(
     var expanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val selectedChoice = choices.firstOrNull { it.id == selected }
+    val battery = selectedChoice?.battery.takeIf { devicePicker && connected == true }
     Box(modifier) {
         Surface(onClick = { expanded = true }, enabled = enabled, color = Color.Transparent,
             shape = MaterialTheme.shapes.small, contentColor = colors.onSurface,
             modifier = Modifier.semantics {
-                if (connected != null) stateDescription = if (connected) "设备已连接" else "设备未连接"
+                if (connected != null) stateDescription = when {
+                    !connected -> "设备未连接"
+                    battery != null -> "设备已连接，电量 ${battery.batteryLabel()}"
+                    else -> "设备已连接"
+                }
             }) {
             val inset = if (narrow) 4.dp else 10.dp
             val gap = if (narrow) 3.dp else 7.dp
@@ -257,14 +260,7 @@ internal fun WorkbenchPicker(
                 horizontalArrangement = Arrangement.spacedBy(gap),
             ) {
                 if (connected != null) {
-                    val indicator = if (connected) colors.tertiary else colors.outline
-                    Box(
-                        Modifier.size(16.dp).testTag("workbenchDeviceConnection")
-                            .background(indicator.copy(alpha = .14f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(Modifier.size(8.dp).background(indicator, CircleShape))
-                    }
+                    WorkbenchDeviceStatus(connected, battery)
                 } else if (!narrow && icon != null) {
                     Icon(icon, null, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
                 }
@@ -280,9 +276,6 @@ internal fun WorkbenchPicker(
                         .then(if (devicePicker) Modifier.testTag("workbenchDeviceExpand") else Modifier),
                     tint = colors.onSurfaceVariant,
                 )
-                if (devicePicker && selectedChoice?.battery != null) {
-                    WorkbenchBatteryIndicator(selectedChoice.battery)
-                }
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -344,37 +337,38 @@ internal fun WorkbenchPicker(
 }
 
 @Composable
-private fun WorkbenchBatteryIndicator(battery: DeviceBattery) {
+private fun WorkbenchDeviceStatus(connected: Boolean, battery: DeviceBattery?) {
     val colors = MaterialTheme.colorScheme
-    val percent = battery.percent
+    val dark = isManagementDarkTheme()
+    val percent = battery?.percent
     val color = when {
+        !connected -> colors.outline
         (percent != null && percent <= 10) ||
-            battery.joyConLevel in listOf(DeviceBattery.JoyConLevel.EMPTY, DeviceBattery.JoyConLevel.CRITICAL) ||
-            battery.tourBoxLevel == DeviceBattery.TourBoxLevel.CRITICAL -> colors.error
-        (percent != null && percent <= 20) || battery.joyConLevel == DeviceBattery.JoyConLevel.LOW ||
-            battery.tourBoxLevel == DeviceBattery.TourBoxLevel.LOW ->
-            if (isManagementDarkTheme()) Color(0xFFFFB25E) else Color(0xFF9B4C08)
-        else -> colors.onSurfaceVariant
+            battery?.joyConLevel == DeviceBattery.JoyConLevel.EMPTY ||
+            battery?.joyConLevel == DeviceBattery.JoyConLevel.CRITICAL ||
+            battery?.tourBoxLevel == DeviceBattery.TourBoxLevel.CRITICAL -> colors.error
+        (percent != null && percent <= 20) || battery?.joyConLevel == DeviceBattery.JoyConLevel.LOW ||
+            battery?.tourBoxLevel == DeviceBattery.TourBoxLevel.LOW ->
+            if (dark) Color(0xFFFFB25E) else Color(0xFF9B4C08)
+        else -> colors.tertiary
     }
-    val charging = battery.chargeState == DeviceBattery.ChargeState.CHARGING
-    Row(
-        Modifier.semantics { contentDescription = "电量 ${battery.batteryLabel()}" }
-            .background(colors.surfaceContainerHigh, CircleShape)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    val charging = connected && battery?.chargeState == DeviceBattery.ChargeState.CHARGING
+    Box(
+        Modifier.size(16.dp).testTag("workbenchDeviceConnection")
+            .background(color.copy(alpha = .14f), CircleShape),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(16.dp).testTag("workbenchDeviceBatteryIcon"), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Battery0Bar, null, Modifier.size(16.dp).rotate(90f), tint = color)
-            if (charging) Icon(Icons.Outlined.Bolt, null, Modifier.size(7.dp), tint = color)
+        when {
+            charging -> {
+                // A darker fill keeps the white bolt legible on the dark theme's lighter status colors.
+                val fill = if (dark) lerp(color, Color.Black, .35f) else color
+                Box(Modifier.size(14.dp).background(fill, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Bolt, null, Modifier.size(12.dp), tint = Color.White)
+                }
+            }
+            battery == null -> Box(Modifier.size(8.dp).border(1.dp, color, CircleShape))
+            else -> Box(Modifier.size(8.dp).background(color, CircleShape))
         }
-        Text(
-            battery.batteryReadingLabel(),
-            modifier = Modifier.testTag("workbenchDeviceBattery"),
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-            color = color,
-            maxLines = 1,
-        )
     }
 }
 

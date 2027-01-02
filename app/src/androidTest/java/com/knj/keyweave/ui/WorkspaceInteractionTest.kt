@@ -146,47 +146,63 @@ class WorkspaceInteractionTest {
     }
 
     @Test fun workbenchShowsLiveBatteryForSelectedAndConnectedDevices() {
-        val joyCon = DeviceIdentity("workspace-joycon", "Joy-Con (R)", Transport.HID, 0x057e, 0x2007)
+        val leftJoyCon = DeviceIdentity("workspace-joycon-left", "Joy-Con (L)", Transport.HID, 0x057e, 0x2006)
+        val rightJoyCon = DeviceIdentity("workspace-joycon-right", "Joy-Con (R)", Transport.HID, 0x057e, 0x2007)
+        val joyCon2 = DeviceIdentity("workspace-joycon2", "Joy-Con 2 (R)", Transport.HID)
+        val keyboard = DeviceIdentity("workspace-keyboard", "USB Keyboard", Transport.HID)
+        fun picker(description: String) = compose.onNode(hasStateDescription(description) and hasClickAction())
+        fun pick(name: String) = compose.onNode(hasText(name) and hasAnyAncestor(isPopup())).performClick()
+
         launch()
         compose.runOnIdle {
             org.junit.Assert.assertTrue(backend.batteryRefreshes > 0)
             val current = backend.state.value
             backend.state.value = current.copy(
-                devices = current.devices + UiDevice(joyCon),
+                devices = current.devices + listOf(leftJoyCon, rightJoyCon, joyCon2, keyboard).map(::UiDevice),
                 deviceBatteries = mapOf(
-                    tourBox.id to DeviceBattery(64, DeviceBattery.ChargeState.CHARGING),
+                    tourBox.id to DeviceBattery(tourBoxLevel = DeviceBattery.TourBoxLevel.LOW),
                     micro.id to DeviceBattery(50, approximate = true),
-                    joyCon.id to joyConBattery(0x76),
+                    leftJoyCon.id to joyConBattery(0x20),
+                    rightJoyCon.id to joyConBattery(0x76),
+                    joyCon2.id to DeviceBattery(21),
                 ),
             )
         }
-        compose.onNodeWithText("64%", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("电量 64% · 充电中", useUnmergedTree = true).assertIsDisplayed()
-        assertDeviceHeaderAlignment(hasBattery = true)
+        picker("设备已连接，电量 低档").assertIsDisplayed()
+        compose.onNodeWithText("低档", useUnmergedTree = true).assertDoesNotExist()
+        assertDeviceHeaderAlignment()
 
-        compose.onNode(hasStateDescription("设备已连接") and hasClickAction()).performClick()
+        picker("设备已连接，电量 低档").performClick()
         compose.onNode(hasText("电量 约 50%") and hasAnyAncestor(isPopup())).assertIsDisplayed()
         compose.onNode(hasText("电量 中档 · 充电中") and hasAnyAncestor(isPopup())).assertIsDisplayed()
-        compose.onNodeWithText("所有设备").performClick()
+        pick("所有设备")
+        compose.onNodeWithTag("workbenchDeviceConnection", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("${micro.name} · 电量 约 50%").assertIsDisplayed()
-        compose.onNodeWithText("${joyCon.name} · 电量 中档 · 充电中").assertIsDisplayed()
+        compose.onNodeWithText("${leftJoyCon.name} · 电量 极低").assertIsDisplayed()
+        compose.onNodeWithText("${rightJoyCon.name} · 电量 中档 · 充电中").assertIsDisplayed()
+        compose.onNodeWithText("${joyCon2.name} · 电量 21%").assertIsDisplayed()
 
         compose.onNodeWithText("所有设备").performClick()
-        compose.onNode(hasText(joyCon.name) and hasAnyAncestor(isPopup())).performClick()
-        compose.onNodeWithText("中档", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("电量 中档 · 充电中", useUnmergedTree = true).assertIsDisplayed()
+        pick(rightJoyCon.name)
+        picker("设备已连接，电量 中档 · 充电中").performClick()
+        pick(leftJoyCon.name)
+        picker("设备已连接，电量 极低").performClick()
+        pick(joyCon2.name)
+        picker("设备已连接，电量 21%").performClick()
+        pick(keyboard.name)
+        picker("设备已连接").performClick()
+        pick(micro.name)
 
-        compose.onNode(hasStateDescription("设备已连接") and hasClickAction()).performClick()
-        compose.onNode(hasText(micro.name) and hasAnyAncestor(isPopup())).performClick()
-        compose.onNodeWithText("约 50%", useUnmergedTree = true).assertIsDisplayed()
-        assertDeviceHeaderAlignment(hasBattery = true)
+        picker("设备已连接，电量 约 50%").assertIsDisplayed()
+        compose.onNodeWithText("约 50%", useUnmergedTree = true).assertDoesNotExist()
+        assertDeviceHeaderAlignment()
         compose.runOnIdle {
             val current = backend.state.value
             backend.state.value = current.copy(devices = current.devices.map {
                 if (it.identity.id == micro.id) it.copy(needsConfirmation = true) else it
             })
         }
-        compose.onNodeWithText("约 50%", useUnmergedTree = true).assertDoesNotExist()
+        picker("设备未连接").assertIsDisplayed()
 
         val refreshesBeforeConfirmation = compose.runOnIdle {
             val current = backend.state.value
@@ -196,7 +212,7 @@ class WorkspaceInteractionTest {
             backend.batteryRefreshes
         }
         compose.waitUntil { backend.batteryRefreshes > refreshesBeforeConfirmation }
-        compose.onNodeWithText("76%", useUnmergedTree = true).assertIsDisplayed()
+        picker("设备已连接，电量 76%").assertIsDisplayed()
 
         compose.runOnIdle {
             val current = backend.state.value
@@ -204,11 +220,11 @@ class WorkspaceInteractionTest {
                 if (it.identity.id == micro.id) it.copy(connected = false) else it
             })
         }
-        compose.onNodeWithText("76%", useUnmergedTree = true).assertDoesNotExist()
-        assertDeviceHeaderAlignment(hasBattery = false)
+        picker("设备未连接").assertIsDisplayed()
+        assertDeviceHeaderAlignment()
     }
 
-    private fun assertDeviceHeaderAlignment(hasBattery: Boolean) {
+    private fun assertDeviceHeaderAlignment() {
         fun bounds(part: String) = compose.onNodeWithTag("workbenchDevice$part", useUnmergedTree = true)
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val name = bounds("Name")
@@ -216,16 +232,7 @@ class WorkspaceInteractionTest {
         val arrow = bounds("Expand")
         org.junit.Assert.assertEquals(name.center.y, connection.center.y, 1f)
         org.junit.Assert.assertEquals(name.center.y, arrow.center.y, 1f)
-        if (hasBattery) {
-            val battery = bounds("Battery")
-            val icon = bounds("BatteryIcon")
-            org.junit.Assert.assertEquals(name.center.y, icon.center.y, 1f)
-            org.junit.Assert.assertEquals(name.center.y, battery.center.y, 1f)
-            org.junit.Assert.assertTrue(battery.height < name.height)
-            org.junit.Assert.assertTrue(arrow.right < icon.left && icon.right < battery.left)
-        } else {
-            compose.onNodeWithTag("workbenchDeviceBattery", useUnmergedTree = true).assertDoesNotExist()
-        }
+        org.junit.Assert.assertTrue(connection.right < name.left && name.right < arrow.left)
     }
 
     @Test fun backClosesDrawerBeforeLeavingMenuManager() {

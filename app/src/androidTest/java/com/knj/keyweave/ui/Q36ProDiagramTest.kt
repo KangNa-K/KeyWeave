@@ -298,7 +298,9 @@ class Q36ProDiagramTest {
         val diagram = compose.onNodeWithTag("q36ProDevice")
         val heading = compose.onNodeWithContentDescription("L · 识别为 K9")
         val card = compose.onNodeWithContentDescription("单击 · 编辑绑定")
-        fun assertToolbarAlignment() {
+        fun assertToolbarAlignment(batteryDescription: String) {
+            compose.onNode(hasStateDescription("设备已连接，电量 $batteryDescription") and hasClickAction())
+                .assertIsDisplayed()
             val name = compose.onNodeWithTag("workbenchDeviceName", useUnmergedTree = true)
                 .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             for (label in listOf("全局", "默认方案")) {
@@ -306,14 +308,14 @@ class Q36ProDiagramTest {
                     .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                 assertEquals(label, name.center.y, neighbor.center.y, 1f)
             }
-            for (tag in listOf("workbenchDeviceConnection", "workbenchDeviceExpand", "workbenchDeviceBatteryIcon", "workbenchDeviceBattery")) {
+            for (tag in listOf("workbenchDeviceConnection", "workbenchDeviceExpand")) {
                 val part = compose.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
                     .fetchSemanticsNode().boundsInRoot
                 assertEquals(tag, name.center.y, part.center.y, 1f)
             }
         }
 
-        assertToolbarAlignment()
+        assertToolbarAlignment("约 75%")
         heading.assertIsDisplayed()
         compose.onNodeWithText("映射详情已在右侧打开，可直接编辑动作。").assertIsDisplayed()
         compose.onNodeWithText("点击待校准键位，再按一下设备上的对应按键。").assertDoesNotExist()
@@ -340,7 +342,7 @@ class Q36ProDiagramTest {
             battery.value = DeviceBattery(18, chargeState = DeviceBattery.ChargeState.CHARGING)
         }
         heading.assertIsDisplayed()
-        assertToolbarAlignment()
+        assertToolbarAlignment("18% · 充电中")
         snapshot("workbench-q36-dark-teal.png")
 
         compose.runOnIdle {
@@ -349,7 +351,7 @@ class Q36ProDiagramTest {
             fontScale.value = 1.5f
         }
         heading.assertIsDisplayed()
-        assertToolbarAlignment()
+        assertToolbarAlignment("9%")
         for (label in listOf("旋转", "热度")) {
             val bounds = compose.onNodeWithText(label).assertIsDisplayed().getUnclippedBoundsInRoot()
             assertTrue("$label should stay on one line at large text", bounds.bottom - bounds.top < 44.dp)
